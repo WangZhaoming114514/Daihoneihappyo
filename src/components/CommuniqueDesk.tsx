@@ -94,11 +94,13 @@ export const CommuniqueDesk: React.FC<CommuniqueDeskProps> = ({
   return (
     <div className="paper-sheet border-2 border-[#221D18] flex flex-col h-full min-h-0">
       {/* Compact mobile/tablet gauge fallback strip */}
-      <div className="grid grid-cols-4 gap-2 px-3 py-1.5 border-b border-[#221D18]/25 bg-[#EFE5CA] text-xs lg:hidden font-mono-tabular">
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 px-3 py-1.5 border-b border-[#221D18]/25 bg-[#EFE5CA] text-[11px] lg:hidden font-mono-tabular">
         <div>士气 {gameState.morale}</div>
         <div>公信 {gameState.credibility}</div>
         <div>互信 {gameState.interserviceTrust}</div>
         <div>务实 {gameState.cabinetRealism}</div>
+        <div>商船 {gameState.supply.merchantFleetTons}万t</div>
+        <div>石油 {gameState.supply.oilStockpile}万桶</div>
       </div>
 
       {/* Folder Tabs */}
@@ -502,6 +504,53 @@ export const CommuniqueDesk: React.FC<CommuniqueDeskProps> = ({
                   <div>巡洋·驱逐等舰 {realAllied.escorts} 艘</div>
                   <div>击落·击毁敌机 {realAllied.aircraft} 架</div>
                 </div>
+              </div>
+            </div>
+
+            {/* Imperial Maritime Supply & Fuel Dossier */}
+            <div className="p-2.5 border border-[#221D18]/35 bg-[#FBF6E8] space-y-2 text-xs">
+              <div className="flex items-center justify-between border-b border-[#221D18]/15 pb-1">
+                <span className="font-serif-archive font-bold text-[#221D18]">
+                  帝国兵站与海上补给实录
+                </span>
+                <span
+                  className={`font-mono-tabular font-bold ${
+                    gameState.supply.supplyEfficiency < 55
+                      ? 'text-[#AD261F]'
+                      : gameState.supply.supplyEfficiency < 80
+                      ? 'text-[#A15C13]'
+                      : 'text-[#4D5C37]'
+                  }`}
+                >
+                  海运总效率 {gameState.supply.supplyEfficiency}%
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono-tabular text-[11px] text-[#221D18]">
+                <div>
+                  现存商船：<span className="font-bold">{gameState.supply.merchantFleetTons}</span> / 需 {gameState.supply.requiredTonnage} 万吨
+                </div>
+                <div>
+                  护航戒备：<span className="font-bold">{gameState.supply.escortReadiness}%</span>
+                </div>
+                <div>
+                  半月船损/新造：<span className="text-[#AD261F] font-bold">-{currentReport.totalMerchantLost}</span> / <span className="text-[#4D5C37] font-bold">+{currentReport.merchantBuilt}</span> 千吨
+                </div>
+                <div>
+                  重油储备：<span className="font-bold">{gameState.supply.oilStockpile}</span> 万桶 ({currentReport.oilDelta >= 0 ? `+${currentReport.oilDelta}` : currentReport.oilDelta})
+                </div>
+              </div>
+              <div className="text-[11px] text-[#564C40] flex flex-wrap items-center justify-between gap-2 pt-0.5 border-t border-[#221D18]/15">
+                <span>
+                  南洋油路（兰印→本土）：
+                  <strong className={gameState.supply.deiConnected ? 'text-[#4D5C37]' : 'text-[#AD261F]'}>
+                    {gameState.supply.deiConnected ? '畅通输油中' : '未接通或遭切断'}
+                  </strong>
+                </span>
+                {currentReport.isolatedTheaters.length > 0 && (
+                  <span className="text-[#AD261F]">
+                    断补孤立：{currentReport.isolatedTheaters.join('、')}
+                  </span>
+                )}
               </div>
             </div>
 

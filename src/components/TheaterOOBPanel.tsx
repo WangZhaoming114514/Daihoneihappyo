@@ -30,12 +30,23 @@ export const TheaterOOBPanel: React.FC<TheaterOOBPanelProps> = ({
   const matchedGeneralId = THEATER_KEY_GENERAL[selectedTheaterId];
   const matchedGeneral = matchedGeneralId ? figures[matchedGeneralId] : null;
 
-  const supplyStatusLabel =
-    theater.supplyLevel >= 70
-      ? '补给线畅通'
-      : theater.supplyLevel >= 45
-      ? '破交受阻'
-      : '航线断绝危机';
+  const supplyStatusLabel = theater.isolated
+    ? '孤立断补'
+    : theater.supplyLevel >= 70
+    ? '补给畅通'
+    : theater.supplyLevel >= 45
+    ? '破交受阻'
+    : '枯竭危急';
+
+  const getShortName = (id: TheaterId) => {
+    const t = theaters[id];
+    return t ? t.name.split('（')[0].split(' · ')[0] : id;
+  };
+
+  const tracedChainText =
+    theater.supplyPath && theater.supplyPath.length > 0
+      ? theater.supplyPath.map(getShortName).join(' → ')
+      : '无直连海上补给链路（补给中断）';
 
   return (
     <div className="paper-sheet border-2 border-[#221D18] flex flex-col">
@@ -44,6 +55,7 @@ export const TheaterOOBPanel: React.FC<TheaterOOBPanelProps> = ({
         {allTheaters.map((t) => {
           const active = t.id === selectedTheaterId;
           const shortName = t.name.split('（')[0].split(' · ')[0];
+          const warnIsolated = t.isolated && t.axisControl >= 20;
           return (
             <button
               key={t.id}
@@ -52,10 +64,13 @@ export const TheaterOOBPanel: React.FC<TheaterOOBPanelProps> = ({
               className={`px-2 py-0.5 text-[11px] whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
                 active
                   ? 'bg-[#221D18] text-[#F7F0DC] border-[#221D18] font-bold'
+                  : warnIsolated
+                  ? 'bg-[#F7E6E0] text-[#AD261F] border-[#AD261F]/50 hover:bg-[#EFE5CA]'
                   : 'bg-[#F7F0DC] text-[#221D18] border-[#221D18]/30 hover:bg-[#EDE1C2]'
               }`}
             >
               {shortName}
+              {warnIsolated ? '×' : ''}
             </button>
           );
         })}
@@ -85,7 +100,7 @@ export const TheaterOOBPanel: React.FC<TheaterOOBPanelProps> = ({
                   <span className="text-[#564C40]">补给线 </span>
                   <span
                     className={`font-bold ${
-                      theater.supplyLevel < 45
+                      theater.isolated || theater.supplyLevel < 45
                         ? 'text-[#AD261F]'
                         : theater.supplyLevel < 70
                         ? 'text-[#A15C13]'
@@ -98,8 +113,19 @@ export const TheaterOOBPanel: React.FC<TheaterOOBPanelProps> = ({
               </div>
             </div>
 
+            {/* Traced Supply Chain & Logistics Note */}
+            <div className="px-2 py-1 border border-[#221D18]/20 bg-[#EFE5CA]/65 text-[11px] text-[#221D18] space-y-0.5">
+              <div>
+                <span className="font-bold text-[#564C40]">补给链路：</span>
+                <span className={theater.isolated ? 'text-[#AD261F] font-semibold' : 'text-[#221D18]'}>
+                  {tracedChainText}
+                </span>
+              </div>
+              <div className="text-[#564C40]">{theater.supplyNote}</div>
+            </div>
+
             {/* Force comparison bar */}
-            <div className="space-y-1 pt-1">
+            <div className="space-y-1 pt-0.5">
               <div className="flex justify-between text-xs font-mono-tabular">
                 <span className="text-[#AD261F] font-semibold">皇军实有战力指数 {theater.axisPower}</span>
                 <span className="text-[#1E3A52] font-semibold">盟军推算战力指数 {theater.alliedPower}</span>

@@ -1,4 +1,5 @@
 import { createInitialFigures, createInitialTheaters } from '../data/historicalOOB';
+import { SUPPLY_ROUTES } from '../data/pacificMapData';
 import {
   BattleOutcome,
   CommuniqueDraft,
@@ -10,6 +11,8 @@ import {
   PublishedClaims,
   RealTurnReport,
   SealType,
+  SupplyNetworkState,
+  SupplyRoute,
   TheaterId,
   TheaterState,
   TurnHalf,
@@ -55,6 +58,262 @@ function sumLosses(battles: BattleOutcome[], side: 'ijn' | 'allied'): LossBreakd
   );
 }
 
+// Build undirected adjacency list from SUPPLY_ROUTES
+const ROUTE_ADJACENCY: Record<TheaterId, Array<{ neighbor: TheaterId; kind: SupplyRoute['kind'] }>> = (() => {
+  const adj = {} as Record<TheaterId, Array<{ neighbor: TheaterId; kind: SupplyRoute['kind'] }>>;
+  for (const r of SUPPLY_ROUTES) {
+    if (!adj[r.from]) adj[r.from] = [];
+    if (!adj[r.to]) adj[r.to] = [];
+    adj[r.from].push({ neighbor: r.to, kind: r.kind });
+    adj[r.to].push({ neighbor: r.from, kind: r.kind });
+  }
+  return adj;
+})();
+
+interface TracedPath {
+  connected: boolean;
+  path: TheaterId[];
+  seaHops: number;
+  airHops: number;
+  landOnly: boolean;
+}
+
+function traceSupplyPathBFS(
+  targetId: TheaterId,
+  theaters: Record<TheaterId, TheaterState>
+): TracedPath {
+  if (targetId === 'homeland' || targetId === 'manchuria') {
+    const selfOk = theaters[targetId].axisControl >= 40;
+    return {
+      connected: selfOk,
+      path: [targetId],
+      seaHops: 0,
+      airHops: 0,
+      landOnly: true,
+    };
+  }
+
+  const target = theaters[targetId];
+  if (target.axisControl < 15) {
+    return { connected: false, path: [], seaHops: 0, airHops: 0, landOnly: false };
+  }
+
+  const queue: Array<{
+    id: TheaterId;
+    path: TheaterId[];
+    seaHops: number;
+    airHops: number;
+  }> = [];
+  const visited = new Set<TheaterId>();
+
+  if (theaters.homeland.axisControl >= 40) {
+    queue.push({ id: 'homeland', path: ['homeland'], seaHops: 0, airHops: 0 });
+    visited.add('homeland');
+  }
+  if (theaters.manchuria.axisControl >= 40) {
+    queue.push({ id: 'manchuria', path: ['manchuria'], seaHops: 0, airHops: 0 });
+    visited.add('manchuria');
+  }
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const neighbors = ROUTE_ADJACENCY[cur.id] ?? [];
+    for (const edge of neighbors) {
+      const nextId = edge.neighbor;
+      const nextNode = theaters[nextId];
+      if (!nextNode) continue;
+
+      const nextSea = cur.seaHops + (edge.kind === 'SEA' ? 1 : 0);
+      const nextAir = cur.airHops + (edge.kind === 'AIR' ? 1 : 0);
+      const nextPath = [...cur.path, nextId];
+
+      if (nextId === targetId) {
+        return {
+          connected: true,
+          path: nextPath,
+          seaHops: nextSea,
+          airHops: nextAir,
+          landOnly: nextSea === 0 && nextAir === 0,
+        };
+      }
+
+      // Intermediate relay hubs must have axisControl >= 38 to forward convoys/troops
+      if (!visited.has(nextId) && nextNode.axisControl >= 38) {
+        visited.add(nextId);
+        queue.push({
+          id: nextId,
+          path: nextPath,
+          seaHops: nextSea,
+          airHops: nextAir,
+        });
+      }
+    }
+  }
+
+  return { connected: false, path: [], seaHops: 0, airHops: 0, landOnly: false };
+}
+
+function recalculateSupplyNetwork(
+  theaters: Record<TheaterId, TheaterState>,
+  prevSupply: SupplyNetworkState,
+  flags: GameState['flags'],
+  turn: number,
+  merchantLossThisTurnKt: number,
+  interserviceTrust: number
+): {
+  theaters: Record<TheaterId, TheaterState>;
+  supply: SupplyNetworkState;
+  merchantBuiltKt: number;
+  oilDelta: number;
+  isolatedTheaters: string[];
+} {
+  const nextTheaters: Record<TheaterId, TheaterState> = JSON.parse(JSON.stringify(theaters));
+
+  // 1. Trace BFS paths for every theater
+  const tracedMap = {} as Record<TheaterId, TracedPath>;
+  let activeSeaNodes = 0;
+  let distantPerimeterDemand = 0;
+
+  (Object.keys(nextTheaters) as TheaterId[]).forEach((tid) => {
+    const t = nextTheaters[tid];
+    const traced = traceSupplyPathBFS(tid, nextTheaters);
+    tracedMap[tid] = traced;
+
+    if (tid !== 'homeland' && tid !== 'manchuria' && t.axisControl >= 22) {
+      if (traced.connected && !traced.landOnly) {
+        activeSeaNodes += 1;
+        distantPerimeterDemand += traced.seaHops * 14 + (t.activeFront ? 18 : 8);
+      }
+    }
+  });
+
+  // 2. Merchant tonnage balance (万吨 vs 千吨 loss/build)
+  const homelandDamaged = flags.homelandBombing ? 0.55 : 1.0;
+  const oilStarvedBuildFactor = prevSupply.oilStockpile < 650 ? 0.65 : 1.0;
+  const merchantBuiltKt = Math.round(
+    (20 + Math.min(26, Math.floor(turn * 0.55))) * homelandDamaged * oilStarvedBuildFactor
+  );
+  const netMerchantDeltaMt = (merchantBuiltKt - merchantLossThisTurnKt) / 10;
+  const merchantFleetTons = clamp(Math.round((prevSupply.merchantFleetTons + netMerchantDeltaMt) * 10) / 10, 65, 720);
+
+  const perimeterDiscount = flags.perimeterTightened ? 78 : 0;
+  const requiredTonnage = clamp(
+    Math.round(285 + activeSeaNodes * 16 + distantPerimeterDemand * 0.65 - perimeterDiscount),
+    210,
+    620
+  );
+
+  const rawEfficiency = Math.round((merchantFleetTons / Math.max(180, requiredTonnage)) * 100);
+  const oilOperationalPenalty = prevSupply.oilStockpile < 500 ? 22 : prevSupply.oilStockpile < 1100 ? 10 : 0;
+  const supplyEfficiency = clamp(rawEfficiency - oilOperationalPenalty, 14, 100);
+
+  // 3. DEI oil connection check
+  const deiTraced = tracedMap.dei;
+  const deiConnected =
+    nextTheaters.dei.axisControl >= 58 &&
+    deiTraced.connected &&
+    (nextTheaters.malaya.axisControl >= 40 || nextTheaters.philippines.axisControl >= 40);
+
+  // 4. Oil stockpile update (万桶)
+  const domesticSynthetic = flags.homelandBombing ? 12 : 24;
+  const deiPumped = deiConnected ? Math.round(135 * (supplyEfficiency / 100) * (prevSupply.escortReadiness / 100 * 0.45 + 0.55)) : 0;
+  const fleetFuelBurn = 72 + Math.min(48, Math.floor(activeSeaNodes * 4.5)) + (flags.perimeterTightened ? -14 : 0);
+  const oilDelta = Math.round(domesticSynthetic + deiPumped - fleetFuelBurn);
+  const oilStockpile = clamp(prevSupply.oilStockpile + oilDelta, 0, 5200);
+
+  // 5. Assign each theater's supplyLevel, isolated, supplyPath, supplyNote
+  const isolatedTheaters: string[] = [];
+
+  (Object.keys(nextTheaters) as TheaterId[]).forEach((tid, idx) => {
+    const t = nextTheaters[tid];
+    const traced = tracedMap[tid];
+    const noise = seededNoise(turn, idx + 41);
+
+    if (tid === 'homeland' || tid === 'manchuria') {
+      t.isolated = false;
+      t.supplyPath = traced.path;
+      t.supplyLevel = clamp(Math.round(98 - (flags.homelandBombing ? 12 : 0) - (oilStockpile < 600 ? 8 : 0)), 55, 100);
+      t.supplyNote = tid === 'homeland'
+        ? flags.homelandBombing
+          ? '本土工业与铁路网遭美机持续空袭，燃料配给紧缩'
+          : '帝国本土军工总后方与主力锚地'
+        : '经朝鲜半岛与南满铁路直连本土，补给稳定';
+      return;
+    }
+
+    if (!traced.connected) {
+      t.isolated = true;
+      t.supplyPath = [];
+      const baseIsolated = t.axisControl >= 25 ? 24 : 12;
+      t.supplyLevel = clamp(Math.round(baseIsolated + (noise - 0.5) * 6), 8, 32);
+      t.supplyNote =
+        t.axisControl < 15
+          ? '盟军稳固掌控该域，皇军无常驻兵站线'
+          : '海上补给通道已遭切断，守备部队陷入孤立断补！';
+      if (t.axisControl >= 22 && tid !== 'australia') {
+        isolatedTheaters.push(t.name.split('（')[0].split(' · ')[0]);
+      }
+      return;
+    }
+
+    t.isolated = false;
+    t.supplyPath = traced.path;
+
+    if (traced.landOnly) {
+      const landLevel = clamp(
+        Math.round(86 - (traced.path.length - 1) * 5 + (interserviceTrust - 50) * 0.14 + (noise - 0.5) * 4),
+        48,
+        96
+      );
+      t.supplyLevel = landLevel;
+      t.supplyNote = '依托大陆铁路与公路兵站线输送，不受美潜艇封锁';
+    } else if (traced.airHops > 0) {
+      const airLevel = clamp(
+        Math.round(supplyEfficiency * 0.62 - traced.seaHops * 6 - traced.airHops * 10 + (noise - 0.5) * 5),
+        24,
+        78
+      );
+      t.supplyLevel = airLevel;
+      t.supplyNote = `末端依赖航空或高速舰强行输送（海程${traced.seaHops}段·空程${traced.airHops}段）`;
+    } else {
+      const escortDrag = Math.max(0.35, 1.15 - prevSupply.escortReadiness / 110);
+      const seaLevel = clamp(
+        Math.round(
+          supplyEfficiency -
+            traced.seaHops * (4.5 * escortDrag) +
+            (interserviceTrust - 50) * 0.14 +
+            (noise - 0.5) * 4
+        ),
+        18,
+        98
+      );
+      t.supplyLevel = seaLevel;
+      t.supplyNote =
+        seaLevel >= 70
+          ? `经 ${traced.seaHops} 段海运航道畅通输送（护航戒备 ${prevSupply.escortReadiness}%）`
+          : seaLevel >= 45
+          ? `经 ${traced.seaHops} 段航路屡遭美潜艇袭扰，运输船团损耗加剧`
+          : `船腹与重油双双枯竭，前线弹药粮秣仅能勉强维持 ${seaLevel}%`;
+    }
+  });
+
+  return {
+    theaters: nextTheaters,
+    supply: {
+      merchantFleetTons,
+      requiredTonnage,
+      supplyEfficiency,
+      escortReadiness: prevSupply.escortReadiness,
+      oilStockpile,
+      oilDeltaLastTurn: oilDelta,
+      deiConnected,
+    },
+    merchantBuiltKt,
+    oilDelta,
+    isolatedTheaters,
+  };
+}
+
 function createTurn1Report(): RealTurnReport {
   const battles: BattleOutcome[] = [
     {
@@ -72,7 +331,7 @@ function createTurn1Report(): RealTurnReport {
     },
     {
       theaterId: 'malaya',
-      theaterName: '马来亚·新加坡（昭南）',
+      theaterName: '马来亚 · 新加坡（昭南）',
       intensity: 'DECISIVE',
       attacker: 'AXIS',
       ijaCasualties: 780,
@@ -117,9 +376,12 @@ function createTurn1Report(): RealTurnReport {
     totalIjaCasualties: 1904,
     totalIjnLosses: sumLosses(battles, 'ijn'),
     totalMerchantLost: 14,
+    merchantBuilt: 20,
+    oilDelta: -48,
+    isolatedTheaters: ['拉包尔', '所罗门', '中途岛', '夏威夷'],
     totalAlliedLosses: sumLosses(battles, 'allied'),
     totalAlliedCasualties: 5673,
-    strategicSummary: '太平洋战争全面爆发。海空奇袭重创美英战列舰6艘、击毁敌机258架，香港九龙与马来战线推进神速，但威克岛损失驱逐舰2艘且美航母主力尚存。',
+    strategicSummary: '太平洋战争全面爆发。海空奇袭重创美英战列舰6艘、击毁敌机258架，然南洋油田尚未夺占，帝国石油储备正净消耗中。',
   };
 }
 
@@ -201,7 +463,7 @@ function generateDraftsForReport(report: RealTurnReport): CommuniqueDraft[] {
     armyBias: -4,
     navyBias: 7,
     cabinetBias: -4,
-    toneNote: '着重夸大击沉敌大型航母、战列舰与敌机数，极力隐匿我方航母与航空兵战损。',
+    toneNote: '着重夸大击沉敌大型航母、战列舰与敌机数，极力隐匿我方航母损失与商船破交威胁。',
   };
 
   const armyDraft: CommuniqueDraft = {
@@ -225,24 +487,53 @@ function generateDraftsForReport(report: RealTurnReport): CommuniqueDraft[] {
     source: 'CABINET',
     sourceLabel: '内阁情报局 · 稳健统筹稿',
     headline: axisAdvancing
-      ? `${report.dateLabel}战况公报：${theaterTitle}战果显著，举国仍需致力军工增产`
-      : `紧急战局公报：${theaterTitle}苦战持续，皇军官兵奋勇拼搏`,
+      ? `${report.dateLabel}战况公报：${theaterTitle}战果显著，举国仍需致力船团护卫与增产`
+      : `紧急战局公报：${theaterTitle}苦战持续，举国全力巩固海上运输与海空军备`,
     bodyTemplate:
-      `陆海两军密切协同，于${theaterTitle}共击沉敌航母{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘、其余舰艇{{alliedEscorts}}艘，击毁敌机{{alliedAircraft}}架；然美英战力尚强，我军亦损航母{{ownCarriers}}艘、战列舰{{ownBattleships}}艘、护卫舰艇{{ownEscorts}}艘及飞机{{ownAircraft}}架，望国民全力充实海空军备。`,
+      `陆海两军密切协同，于${theaterTitle}共击沉敌航母{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘、其余舰艇{{alliedEscorts}}艘，击毁敌机{{alliedAircraft}}架；然美英战力尚强，我军亦损航母{{ownCarriers}}艘、战列舰{{ownBattleships}}艘、护卫舰艇{{ownEscorts}}艘及飞机{{ownAircraft}}架，望国民全力充实护航船团与航空增产。`,
     recommendedClaims: cabinetClaims,
     armyBias: 1,
     navyBias: 1,
     cabinetBias: 6,
-    toneNote: '各舰种与飞机战损贴近内参实数，可保大本营公信力并促使重臣清醒备战。',
+    toneNote: '战损贴近内参实数，可保公信力并提升反潜护航戒备度、延缓商船队枯竭。',
   };
 
   return [navyDraft, armyDraft, cabinetDraft];
 }
 
 export function initializeNewGame(): GameState {
-  const theaters = createInitialTheaters();
+  const rawTheaters = createInitialTheaters();
   const figures = createInitialFigures();
+  const initialFlags: GameState['flags'] = {
+    hongkongFallen: false,
+    singaporeFallen: false,
+    deiCaptured: false,
+    doolittleRaided: false,
+    midwayAlerted: false,
+    midwayFought: false,
+    guadalcanalStarted: false,
+    guadalcanalEvacuated: false,
+    yamamotoSurvived: null,
+    perimeterTightened: false,
+    tojoResigned: false,
+    homelandBombing: false,
+    peaceChannelOpen: false,
+  };
+  const initialSupply: SupplyNetworkState = {
+    merchantFleetTons: 630,
+    requiredTonnage: 455,
+    supplyEfficiency: 100,
+    escortReadiness: 46,
+    oilStockpile: 4300,
+    oilDeltaLastTurn: -48,
+    deiConnected: false,
+  };
+
+  const net = recalculateSupplyNetwork(rawTheaters, initialSupply, initialFlags, 1, 14, 64);
   const turn1Report = createTurn1Report();
+  turn1Report.merchantBuilt = net.merchantBuiltKt;
+  turn1Report.oilDelta = net.oilDelta;
+  turn1Report.isolatedTheaters = net.isolatedTheaters;
   const drafts = generateDraftsForReport(turn1Report);
 
   return {
@@ -256,18 +547,9 @@ export function initializeNewGame(): GameState {
     credibility: 84,
     interserviceTrust: 64,
     cabinetRealism: 42,
-    flags: {
-      singaporeFallen: false,
-      doolittleRaided: false,
-      midwayAlerted: false,
-      midwayFought: false,
-      guadalcanalStarted: false,
-      yamamotoSurvived: null,
-      tojoResigned: false,
-      homelandBombing: false,
-      peaceChannelOpen: false,
-    },
-    theaters,
+    supply: net.supply,
+    flags: initialFlags,
+    theaters: net.theaters,
     figures,
     currentReport: turn1Report,
     currentDrafts: drafts,
@@ -354,6 +636,7 @@ function simulateTurnBattles(
   nextTurn: number
 ): {
   theaters: Record<TheaterId, TheaterState>;
+  supply: SupplyNetworkState;
   report: RealTurnReport;
   flags: GameState['flags'];
 } {
@@ -362,62 +645,85 @@ function simulateTurnBattles(
   const flags = { ...state.flags };
   const battles: BattleOutcome[] = [];
 
-  const hubrisPenalty = state.credibility < 45 ? 0.14 : 0;
   const interservicePenalty = state.interserviceTrust < 40 ? 0.16 : state.interserviceTrust > 68 ? -0.06 : 0;
   const yamamotoBonus = flags.yamamotoSurvived === true ? 0.12 : flags.yamamotoSurvived === false ? -0.08 : 0;
 
   const warProgress = Math.max(0, nextTurn - 10) / 80;
   const alliedIndustrialSurge = 1 + warProgress * 1.45;
 
-  // Dynamic theater activation across 21 theaters
-  if (nextTurn === 2) {
+  // Dynamic historical theater progression across all 21 theaters
+  if (nextTurn === 2 && !flags.hongkongFallen) {
+    flags.hongkongFallen = true;
     theaters.hongkong.axisControl = 95;
     theaters.hongkong.activeFront = false;
   }
   if (nextTurn >= 3) theaters.dei.activeFront = true;
   if (nextTurn >= 4) theaters.burma.activeFront = true;
   if (nextTurn >= 6) {
+    theaters.wake.axisControl = 86;
     theaters.wake.activeFront = false;
-    theaters.australia.activeFront = true; // Feb 1942 Darwin raids & SWPA clashes
+    theaters.australia.activeFront = true;
   }
   if (nextTurn >= 7) {
+    theaters.rabaul.axisControl = Math.max(theaters.rabaul.axisControl, 68);
     theaters.rabaul.activeFront = true;
     theaters.hawaii.activeFront = false;
   }
-  if (nextTurn >= 12) theaters.midway.activeFront = true;
-  if (nextTurn >= 18) theaters.solomons.activeFront = true;
+  if (nextTurn === 7 && !flags.deiCaptured) {
+    flags.deiCaptured = true;
+    theaters.dei.axisControl = 88;
+    theaters.dei.activeFront = false;
+  }
+  if (nextTurn >= 11 && nextTurn <= 14) {
+    theaters.midway.activeFront = true;
+  }
+  if (nextTurn >= 18 && !flags.guadalcanalEvacuated) {
+    theaters.solomons.activeFront = true;
+  }
   if (nextTurn >= 48) theaters.truk.activeFront = true;
   if (nextTurn >= 52) theaters.marianas.activeFront = true;
   if (nextTurn >= 66) theaters.philippines.activeFront = true;
   if (nextTurn >= 74) theaters.iwo_jima.activeFront = true;
   if (nextTurn >= 78) theaters.okinawa.activeFront = true;
 
-  (Object.keys(theaters) as TheaterId[]).forEach((tid, idx) => {
-    const t = theaters[tid];
+  // First pass: calculate pre-battle supply network so battles reflect real supply & isolation
+  const preNet = recalculateSupplyNetwork(
+    theaters,
+    state.supply,
+    flags,
+    nextTurn,
+    0,
+    state.interserviceTrust
+  );
+  const suppliedTheaters = preNet.theaters;
+
+  let convoyMerchantLossKt = Math.round(
+    (6 + Math.max(0, nextTurn - 8) * 1.15) *
+      (1.5 - state.supply.escortReadiness / 110) *
+      (flags.perimeterTightened ? 0.78 : 1.0)
+  );
+
+  (Object.keys(suppliedTheaters) as TheaterId[]).forEach((tid, idx) => {
+    const t = suppliedTheaters[tid];
     const noise = seededNoise(nextTurn, idx + 11);
 
-    const distanceExposure =
-      tid === 'homeland' || tid === 'manchuria'
-        ? 0
-        : tid === 'china' || tid === 'okinawa' || tid === 'taiwan' || tid === 'hongkong'
-        ? 0.35
-        : tid === 'siam' || tid === 'indochina'
-        ? 0.45
-        : 0.95;
-    const subAttrit = Math.max(0, (nextTurn - 14) * 0.55 * distanceExposure * (1 + hubrisPenalty));
-    t.supplyLevel = clamp(Math.round(92 - subAttrit + (state.interserviceTrust - 50) * 0.18 + (noise - 0.5) * 6), 12, 100);
-
     const axisPhaseBoost = nextTurn <= 11 ? 1.15 : nextTurn <= 22 ? 0.96 : 0.82;
-    const supplyMod = 0.5 + (t.supplyLevel / 100) * 0.6;
+    const supplyMod = t.isolated ? 0.36 : 0.45 + (t.supplyLevel / 100) * 0.65;
+    const oilMod = state.supply.oilStockpile < 500 ? 0.76 : 1.0;
+
     if (tid !== 'homeland' && tid !== 'manchuria') {
       t.alliedPower = clamp(
         Math.round(t.alliedPower + (nextTurn > 12 ? 1.1 * alliedIndustrialSurge * (noise * 0.8 + 0.5) : -0.5)),
         12,
-        110
+        112
       );
       t.axisPower = clamp(
-        Math.round(t.axisPower * (0.985 + (supplyMod - 0.9) * 0.04) * (1 + yamamotoBonus * 0.04 - interservicePenalty * 0.04)),
-        10,
+        Math.round(
+          t.axisPower *
+            (t.isolated ? 0.91 : 0.985 + (supplyMod - 0.9) * 0.045) *
+            (1 + yamamotoBonus * 0.04 - interservicePenalty * 0.04)
+        ),
+        8,
         100
       );
     }
@@ -432,22 +738,26 @@ function simulateTurnBattles(
         tid === 'truk' ||
         tid === 'iwo_jima' ||
         tid === 'okinawa' ||
+        (tid === 'dei' && nextTurn === 7) ||
         (tid === 'australia' && (nextTurn === 6 || noise > 0.62)) ||
-        (tid === 'midway' && nextTurn >= 12 && nextTurn <= 15) ||
-        noise > 0.48);
+        (tid === 'midway' && nextTurn >= 11 && nextTurn <= 14) ||
+        noise > 0.46);
 
     if (!shouldFight) return;
 
-    const effAxis = t.axisPower * supplyMod * axisPhaseBoost * (1 + yamamotoBonus - interservicePenalty);
+    const effAxis = t.axisPower * supplyMod * oilMod * axisPhaseBoost * (1 + yamamotoBonus - interservicePenalty);
     const effAllied = t.alliedPower * (nextTurn <= 10 ? 0.72 : 1.0);
     const ratio = effAxis / Math.max(15, effAllied);
 
     const attacker: 'AXIS' | 'ALLIES' = ratio >= 1.0 ? 'AXIS' : 'ALLIES';
     let controlDelta = clamp(Math.round((ratio - 1.0) * 16 + (noise - 0.48) * 6), -14, 15);
     let intensity: BattleOutcome['intensity'] = Math.abs(controlDelta) >= 8 ? 'CAMPAIGN' : 'SKIRMISH';
-    let ijaCasualties = Math.round((450 + effAllied * 22) * (0.8 + noise * 0.5));
+    let ijaCasualties = Math.round((450 + effAllied * 22) * (t.isolated ? 1.25 : 1.0) * (0.8 + noise * 0.5));
     let alliedCasualties = Math.round((520 + effAxis * 24) * (0.8 + noise * 0.45));
-    const ijnMerchantTonsLost = Math.round((8 + nextTurn * 0.45) * (0.7 + noise * 0.7));
+    const ijnMerchantTonsLost = Math.round(
+      (5 + nextTurn * 0.35) * (1.45 - state.supply.escortReadiness / 115) * (0.7 + noise * 0.65)
+    );
+    convoyMerchantLossKt += ijnMerchantTonsLost;
 
     const isNavalTheater = tid !== 'china' && tid !== 'burma' && tid !== 'manchuria' && tid !== 'siam';
 
@@ -484,6 +794,26 @@ function simulateTurnBattles(
       alliedLosses = { carriers: 0, battleships: 0, escorts: 3, aircraft: 64 };
       ijnLosses = { carriers: 0, battleships: 0, escorts: 1, aircraft: 18 };
       t.activeFront = false;
+    }
+
+    if (tid === 'dei' && nextTurn === 7) {
+      intensity = 'DECISIVE';
+      alliedLosses = { carriers: 0, battleships: 0, escorts: 5, aircraft: 44 };
+      ijnLosses = { carriers: 0, battleships: 0, escorts: 1, aircraft: 16 };
+      alliedCasualties = 3400;
+      ijaCasualties = 880;
+      controlDelta = 12;
+      t.axisControl = 90;
+    }
+
+    if (tid === 'rabaul' && nextTurn === 11) {
+      // Battle of the Coral Sea
+      intensity = 'DECISIVE';
+      alliedLosses = { carriers: 1, battleships: 0, escorts: 2, aircraft: 69 };
+      ijnLosses = { carriers: 1, battleships: 0, escorts: 1, aircraft: 92 };
+      alliedCasualties = 656;
+      ijaCasualties = 966;
+      controlDelta = 0;
     }
 
     if (tid === 'midway' && nextTurn === 13 && !flags.midwayFought) {
@@ -531,7 +861,13 @@ function simulateTurnBattles(
         u.strength = clamp(Math.round(u.strength - alliedCasualties / 900 + alliedIndustrialSurge * 1.1), 15, 100);
       } else {
         u.strength = clamp(
-          Math.round(u.strength - ijaCasualties / 750 - ijnLosses.carriers * 14 + (t.supplyLevel > 75 ? 0.8 : -1.2)),
+          Math.round(
+            u.strength -
+              ijaCasualties / 750 -
+              ijnLosses.carriers * 14 -
+              (t.isolated ? 3.5 : 0) +
+              (t.supplyLevel > 75 ? 0.8 : -1.2)
+          ),
           10,
           100
         );
@@ -543,10 +879,16 @@ function simulateTurnBattles(
         ? '南云机动部队空袭澳大利亚达尔文港，击沉盟军舰船及运输船4艘、摧毁敌机32架，重创北澳补给基地。'
         : tid === 'malaya' && nextTurn === 6
         ? '山下奉文第25军攻克新加坡要塞，英军帕西瓦尔率部投降，帝国改称昭南岛。'
+        : tid === 'dei' && nextTurn === 7
+        ? '爪哇海海战击溃盟军ABDA联合舰队，第16军占领爪哇并接管巨港、巴厘巴板油田，帝国油路打通！'
+        : tid === 'rabaul' && nextTurn === 11
+        ? '珊瑚海爆发人类首次航母视距外海战：翔鹤重伤、祥凤沉没，美航母列克星敦号亦遭击沉。'
         : tid === 'midway' && nextTurn === 13
         ? flags.midwayAlerted
           ? '因事前侦察戒备严密，南云机动部队仅损航母1艘、飞机95架，重创美约克城号后有序撤离。'
           : '机动部队换弹瞬间遭美机突袭，赤城、加贺、苍龙、飞龙四艘航母及248架舰载机沉毁！'
+        : t.isolated
+        ? `${t.name}海上补给通道已断绝，守军在断粮缺弹困境下苦苦支撑！`
         : controlDelta >= 4
         ? `${t.name}我军推进顺利，击毁敌机${alliedLosses.aircraft}架，补给线维持率 ${t.supplyLevel}%。`
         : controlDelta <= -4
@@ -585,6 +927,7 @@ function simulateTurnBattles(
     });
   } else if (nextTurn >= 72 && nextTurn % 2 === 0) {
     flags.homelandBombing = true;
+    convoyMerchantLossKt += 28;
     battles.unshift({
       theaterId: 'homeland',
       theaterName: '日本本土（东京·大阪）',
@@ -592,11 +935,11 @@ function simulateTurnBattles(
       attacker: 'ALLIES',
       ijaCasualties: 4200 + (nextTurn - 72) * 320,
       ijnLosses: { carriers: 0, battleships: 0, escorts: 1, aircraft: 38 },
-      ijnMerchantTonsLost: 36,
+      ijnMerchantTonsLost: 28,
       alliedLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 14 },
       alliedCasualties: 110,
       controlDelta: 0,
-      summary: '美军B-29轰炸机群大举空袭东京与阪神工业区，帝都防空截击消耗剧增。',
+      summary: '美军B-29轰炸机群大举空袭东京与阪神工业区，造船厂与炼油设施受损严重。',
     });
   }
 
@@ -616,21 +959,34 @@ function simulateTurnBattles(
     });
   }
 
+  // Final pass: update post-battle supply network with actual merchant losses & control changes
+  const postNet = recalculateSupplyNetwork(
+    suppliedTheaters,
+    state.supply,
+    flags,
+    nextTurn,
+    convoyMerchantLossKt,
+    state.interserviceTrust
+  );
+
   const totalIjaCasualties = battles.reduce((s, b) => s + b.ijaCasualties, 0);
   const totalIjnLosses = sumLosses(battles, 'ijn');
-  const totalMerchantLost = battles.reduce((s, b) => s + b.ijnMerchantTonsLost, 0);
+  const totalMerchantLost = convoyMerchantLossKt;
   const totalAlliedLosses = sumLosses(battles, 'allied');
   const totalAlliedCasualties = battles.reduce((s, b) => s + b.alliedCasualties, 0);
 
   const strategicSummary =
     totalIjnLosses.carriers >= 2
       ? `本半月发生决定性海空悲剧：联合舰队损失主力航母 ${totalIjnLosses.carriers} 艘、航空机 ${totalIjnLosses.aircraft} 架，战局出现不可逆转折。`
-      : totalMerchantLost >= 35
-      ? `美军潜艇破交战急剧恶化，半月损失运输船约 ${totalMerchantLost} 千吨，南洋油料与前线弹药告急。`
+      : postNet.supply.oilStockpile < 800
+      ? `帝国重油库存跌至 ${postNet.supply.oilStockpile} 万桶警戒线以下，联合舰队出海护航与训练全面受限！`
+      : totalMerchantLost >= 38
+      ? `美军潜艇破交战急剧恶化，半月损失运输船约 ${totalMerchantLost} 千吨（新造 ${postNet.merchantBuiltKt} 千吨），海上补给效率跌至 ${postNet.supply.supplyEfficiency}%。`
       : battles[0].summary;
 
   return {
-    theaters,
+    theaters: postNet.theaters,
+    supply: postNet.supply,
     flags,
     report: {
       turn: nextTurn,
@@ -639,6 +995,9 @@ function simulateTurnBattles(
       totalIjaCasualties,
       totalIjnLosses,
       totalMerchantLost,
+      merchantBuilt: postNet.merchantBuiltKt,
+      oilDelta: postNet.oilDelta,
+      isolatedTheaters: postNet.isolatedTheaters,
       totalAlliedLosses,
       totalAlliedCasualties,
       strategicSummary,
@@ -647,6 +1006,32 @@ function simulateTurnBattles(
 }
 
 function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningPointEvent | null {
+  if (publishedTurn === 2) {
+    return {
+      id: 'tp_hongkong',
+      dateLabel: '昭和16年(1941)12月下旬',
+      title: '必然节点 · 香港“黑色圣诞”陷落',
+      category: 'MANDATORY',
+      diverged: false,
+      summary: '驻港英军及加拿大援军在孤立无援下向第23军酒井隆中将投降。帝国夺占维多利亚港船坞与华南出海口。',
+      politicalCause: '开战首月华南速决战告捷，南中国海运输枢纽初步打通。',
+      choices: [
+        {
+          id: 'hk_triumph',
+          label: '宣称“东亚百年英帝殖民威信一夕扫地”',
+          description: '民间士气提升(+6)，但内阁轻视华南港口修船与防空整备(务实-3)。',
+          sealTag: '祝捷号外',
+        },
+        {
+          id: 'hk_logistics',
+          label: '祝捷同时强调“整修九龙船坞、充实南方船团中继”',
+          description: '提升护航与海运戒备度(+4)及内阁务实度(+4)，士气稳增(+2)。',
+          sealTag: '兵站优先',
+        },
+      ],
+    };
+  }
+
   if (publishedTurn === 5) {
     return {
       id: 'tp_singapore',
@@ -654,20 +1039,98 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
       title: '必然节点 · 新加坡（昭南）陷落与战局亢奋',
       category: 'MANDATORY',
       diverged: false,
-      summary: '马来战役大获全胜，十余万英澳守军投降。大本营与宫廷陷入空前乐观，政府考虑趁势扩充南太平洋战线。',
+      summary: '马来战役大获全胜，十余万英澳守军投降。大本营与宫廷陷入空前乐观，军部考虑趁势扩充南太平洋战线。',
       politicalCause: '开战初期南方攻略顺利推进，陆军声望达到顶峰。',
       choices: [
         {
           id: 'singapore_triumph',
           label: '大肆宣扬“东亚百年决胜已定”',
-          description: '国民士气暴涨(+10)，但内阁与海军部将产生轻敌傲慢，后续容易忽视护航与后勤警告。',
+          description: '国民士气暴涨(+10)，但内阁与海军产生轻敌傲慢(务实-8, 护航戒备-4)。',
           sealTag: '全土祝捷',
         },
         {
           id: 'singapore_sober',
-          label: '祝捷之余提示“长期持久战方始”',
-          description: '士气稳步上升(+5)，保留内阁务实度(+6)与公信力(+4)，为日后关键决策留有余地。',
+          label: '祝捷之余提示“长期持久战与护航保交方始”',
+          description: '士气稳步上升(+5)，保留内阁务实度(+6)、公信力(+4)与护航戒备(+4)。',
           sealTag: '慎重戒备',
+        },
+      ],
+    };
+  }
+
+  if (publishedTurn === 7) {
+    return {
+      id: 'tp_dei_oil',
+      dateLabel: '昭和17年(1942)3月下旬',
+      title: '必然节点 · 爪哇海海战与南洋油田接管',
+      category: 'MANDATORY',
+      diverged: false,
+      summary: '盟军ABDA舰队在爪哇海覆灭，兰印总督投降。巨港与巴厘巴板炼油设施（石油+320万桶前景）落入帝国手中，但美军潜艇已开始在马六甲与南海伏击油轮。',
+      politicalCause: '帝国开战核心目标“南方资源圈”基本夺占，海上运输战随之揭幕。',
+      choices: [
+        {
+          id: 'dei_complacent',
+          label: '高奏凯歌宣布“帝国大东亚石油资源从此自给无忧”',
+          description: '士气(+8)大振，但全民与海军轻视油轮防潜护卫(护航戒备-6, 务实-6)。',
+          sealTag: '资源凯歌',
+        },
+        {
+          id: 'dei_escort_focus',
+          label: '附注内参警示“南洋油路万里，急需扩编海防舰护航”',
+          description: '石油抢修加紧(+180万桶)且护航戒备大增(+8)，内阁务实度(+6)。',
+          sealTag: '护航油路',
+        },
+      ],
+    };
+  }
+
+  if (publishedTurn === 10) {
+    return {
+      id: 'tp_doolittle',
+      dateLabel: '昭和17年(1942)4月下旬',
+      title: '必然节点 · 杜立特B-25机群奇袭东京',
+      category: 'MANDATORY',
+      diverged: false,
+      summary: '美军航母大黄蜂号逼近本土外海起飞轰炸机空袭东京、横滨。伤亡虽不大，却令军部颜面尽失，并急于向中太平洋推进以消除本土威胁。',
+      politicalCause: '帝都首次遭敌机轰炸，打破“绝对不败”本土防空神话。',
+      choices: [
+        {
+          id: 'doolittle_deny',
+          label: '严格淡化空袭实情，称“敌机仓皇窜逃并遭击落九架”',
+          description: '暂压恐慌，但坊间目击者众多导致公信力(-4)与内阁务实(-3)受损。',
+          sealTag: '淡化处理',
+        },
+        {
+          id: 'doolittle_alert',
+          label: '承认帝都遭轻度空袭，借机敦促全国加强防空与海军警戒',
+          description: '士气微跌(-4)，但换得护航与防空戒备(+5)及内阁务实度(+5)。',
+          sealTag: '警钟长鸣',
+        },
+      ],
+    };
+  }
+
+  if (publishedTurn === 11) {
+    return {
+      id: 'tp_coral_sea',
+      dateLabel: '昭和17年(1942)5月上旬',
+      title: '必然节点 · 珊瑚海海战与首艘航母沉没',
+      category: 'MANDATORY',
+      diverged: false,
+      summary: '轻航母祥凤号沉没、翔鹤号重伤、瑞鹤号航空队残缺，美军亦损列克星敦号。莫尔兹比港海上攻略被迫取消，这是皇军开战以来首次海上受挫。',
+      politicalCause: '南太平洋制空圈扩张触及美澳反击铁壁。',
+      choices: [
+        {
+          id: 'coral_hype',
+          label: '全力夸大为“击沉美萨拉托加级航母二艘、战舰一艘”大捷',
+          description: '维持战前狂热(士气+6)，却直接误导后续中途岛战前敌情判断(务实-6, 公信-6)。',
+          sealTag: '粉饰首挫',
+        },
+        {
+          id: 'coral_sober',
+          label: '宣布攻略战暂缓并承认我方航母受创',
+          description: '公信力(+4)、内阁务实(+5)与陆海互信(+3)显著提升，为中途岛预警蓄力！',
+          sealTag: '审慎实报',
         },
       ],
     };
@@ -700,6 +1163,59 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     };
   }
 
+  if (publishedTurn === 18) {
+    return {
+      id: 'tp_guadalcanal_landing',
+      dateLabel: '昭和17年(1942)8月下旬',
+      title: '必然节点 · 瓜岛美军登陆与“鼠输送”困局',
+      category: 'MANDATORY',
+      diverged: false,
+      summary: '美海军陆战第1师突袭夺取瓜达尔卡纳尔岛机场。日军白天丧失制空权，被迫动用驱逐舰实施夜间“东京快车”补给，商船与护卫舰损耗陡增。',
+      politicalCause: '西南太平洋由进攻转为惨烈的海空补给消耗战。',
+      choices: [
+        {
+          id: 'guad_conceal',
+          label: '严格封锁瓜岛失利消息，称“南太平洋战略态势稳固”',
+          description: '暂保士气(+3)，但海军驱逐舰大量改作运输，护航戒备度再遭削弱(-5, 公信-5)。',
+          sealTag: '隐匿消耗',
+        },
+        {
+          id: 'guad_warn',
+          label: '通告内阁与军部“外南洋兵站吃紧，须统筹商船征用”',
+          description: '内阁务实度(+6)与护航戒备度(+5)抬升，为后续提前撤退创造政治条件。',
+          sealTag: '兵站示警',
+        },
+      ],
+    };
+  }
+
+  if (publishedTurn === 24) {
+    const canEvacuate = state.interserviceTrust >= 50 && state.cabinetRealism >= 48;
+    return {
+      id: 'tp_guadalcanal_evac',
+      dateLabel: '昭和17年(1942)11月下旬',
+      title: canEvacuate ? '历史分歧 · 陆海协同决定果断撤出瓜岛' : '历史消耗 · 陆海军互怼抢船，强行增援瓜岛',
+      category: 'DIVERGENCE',
+      diverged: canEvacuate,
+      summary: canEvacuate
+        ? '在相对清醒的内阁与陆海协作下，参谋本部比史实提前两月放弃瓜岛无底洞！第17军残部有序撤回拉包尔，帝国宝贵的远洋货轮与石油免遭血腥屠戮。'
+        : '陆军指责海军无法护航，海军指责陆军盲目增兵，双方为“征发民间商船万吨数”爆发激烈冲突。大批运输船在铁底湾化为焦炭（商船-35万吨）。',
+      politicalCause: canEvacuate
+        ? `陆海互信(${state.interserviceTrust})与内阁务实(${state.cabinetRealism})促成御前及时止损。`
+        : `陆海裂痕与虚报风气令撤退提案被斥为“畏敌”，继续投入船舶填坑。`,
+      choices: [
+        {
+          id: 'guad_evac_ack',
+          label: canEvacuate ? '以“达成消耗敌军目标，战略转进新防线”定调撤离' : '配合“决战所罗门”口径强征民间船团',
+          description: canEvacuate
+            ? '保存商船队(+35万吨)与护航戒备(+6)，拉包尔补给压力大减！'
+            : '商船队锐减(-35万吨)，护航戒备下降(-4)，外南洋陷入补给枯竭。',
+          sealTag: canEvacuate ? '及时止损' : '船团惨损',
+        },
+      ],
+    };
+  }
+
   if (publishedTurn === 33) {
     const survives = state.credibility >= 52 && state.interserviceTrust >= 48 && state.cabinetRealism >= 48;
     return {
@@ -719,7 +1235,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
             {
               id: 'yamamoto_alive_quiet',
               label: '严格封锁未遂伏击消息，发布联合舰队整训公报',
-              description: '山本五十六继续统帅联合舰队，后续1944年马里亚纳与莱特湾海战日军指挥与防空效率显著提升。',
+              description: '山本五十六继续统帅联合舰队，后续马里亚纳与莱特湾战局指挥效率显著提升。',
               sealTag: '转折存续',
             },
           ]
@@ -727,7 +1243,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
             {
               id: 'yamamoto_hide',
               label: '暂缓发丧一月，秘而不宣直至遗骨归国',
-              description: '暂时稳住本月士气，但海军基层愤怒积压，一月后“国葬”公开时公信力将大幅受挫(-10)。',
+              description: '暂时稳住本月士气，但海军基层愤怒积压，公信力将大幅受挫(-10)。',
               sealTag: '秘丧延期',
             },
             {
@@ -737,6 +1253,111 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
               sealTag: '国葬实报',
             },
           ],
+    };
+  }
+
+  if (publishedTurn === 40) {
+    return {
+      id: 'tp_attu_gyokusai',
+      dateLabel: '昭和18年(1943)8月上旬',
+      title: '必然节点 · 阿图岛“玉碎”报道定调',
+      category: 'MANDATORY',
+      diverged: false,
+      summary: '北太平洋阿图岛守军2600余名在断绝补给后全员战死。报道部面临选择：首次启用悲壮的“玉碎”辞藻掩盖绝望，还是坦承断补危机。',
+      politicalCause: '海外孤岛首次整建制覆灭，“转进”已难圆其说。',
+      choices: [
+        {
+          id: 'attu_gyokusai_word',
+          label: '首创“山崎部队全员玉碎”大本营发表词，感召一亿国民',
+          description: '激发出狂热悲情士气(+5)，但“玉碎美学”进一步削弱内阁务实判断(-5)。',
+          sealTag: '玉碎悲歌',
+        },
+        {
+          id: 'attu_honest_loss',
+          label: '使用“孤立断补、全员战死”写实通报，呼吁警惕跳岛战术',
+          description: '士气波动(-4)，换取公信力(+5)与内阁对孤岛补给危机的清醒(+6)。',
+          sealTag: '警醒实录',
+        },
+      ],
+    };
+  }
+
+  if (publishedTurn === 48) {
+    const canTighten = state.cabinetRealism >= 50 || state.supply.escortReadiness >= 55;
+    return {
+      id: 'tp_absolute_perimeter',
+      dateLabel: '昭和18年(1943)12月上旬',
+      title: canTighten ? '历史分歧 · 果断收缩绝对国防圈、保卫船团' : '战略僵化 · 执意死守外南洋各孤岛',
+      category: 'DIVERGENCE',
+      diverged: canTighten,
+      summary: canTighten
+        ? '鉴于美潜艇破交日趋致命，大本营决定从所罗门、新几内亚前端有计划收缩至“马里亚纳—加罗林—西爪哇”核心圈，大幅裁撤远洋冗余航线并新设海上护卫总司令部！'
+        : '面对重臣缩减防线吁请，强硬派高呼“寸土不让”，大批守备师团与油轮继续耗死在漫长外围航线上。',
+      politicalCause: canTighten
+        ? `内阁务实(${state.cabinetRealism})与护航戒备(${state.supply.escortReadiness}%)足以压倒面子主义。`
+        : '军政高层害怕“收缩防线”戳破既往大捷谎言，坐视船团持续流血。',
+      choices: [
+        {
+          id: 'perimeter_ack',
+          label: canTighten ? '发表“重点巩固内南洋要塞圈”整备公报' : '继续高呼“南洋前哨寸步不退”',
+          description: canTighten
+            ? '大幅降低海外船团吨位需求，提升护航戒备(+8)并加强马里亚纳与特鲁克防御！'
+            : '护航戒备(-5)与陆海互信(-5)继续下滑，运输船队面临崩溃。',
+          sealTag: canTighten ? '防线收缩' : '兵力分散',
+        },
+      ],
+    };
+  }
+
+  if (publishedTurn === 53) {
+    return {
+      id: 'tp_truk_hailstone',
+      dateLabel: '昭和19年(1944)2月下旬',
+      title: '必然节点 · 特鲁克“冰雹行动”泊地惨案',
+      category: 'MANDATORY',
+      diverged: false,
+      summary: '美军第58特混舰队突袭“东方直布罗陀”特鲁克环礁！逾30艘商船与急需的舰队油轮被击沉（商船-25万吨，石油-240万桶），联合舰队丧失前哨锚地。',
+      politicalCause: '美军快速航母群已具备纵深猎杀内南洋基地的实力。',
+      choices: [
+        {
+          id: 'truk_blackout',
+          label: '严格封锁特鲁克泊地遭袭实况，称“敌特混部队遭击退”',
+          description: '公信力(-6)与务实(-4)受挫，前线油料短缺却无人过问。',
+          sealTag: '严密封锁',
+        },
+        {
+          id: 'truk_escort_emergency',
+          label: '向枢密院与各军紧急示警“内南洋海运危殆”，全速扩建海防舰',
+          description: '士气受惊(-4)，但换来护航戒备(+9)与内阁务实(+6)的宝贵跃升！',
+          sealTag: '紧急护航',
+        },
+      ],
+    };
+  }
+
+  if (publishedTurn === 58) {
+    return {
+      id: 'tp_ichigo_imphal',
+      dateLabel: '昭和19年(1944)5月上旬',
+      title: '必然节点 · 大陆打通（一号作战）与英帕尔惨败',
+      category: 'MANDATORY',
+      diverged: false,
+      summary: '支那派遣军在华中击退国军推进平汉粤汉线，但同期缅甸第15军牟田口部在英帕尔因彻底断粮暴雨惨败，“白骨街道”惨不忍睹。',
+      politicalCause: '帝国陆军在东亚大陆与印缅边境呈现截然相反的战果与后勤灾难。',
+      choices: [
+        {
+          id: 'ichigo_mask',
+          label: '通篇渲染“大陆交通线打通大捷”，对英帕尔只字不提',
+          description: '拉升士气(+5)，但抹杀缅甸惨痛教训（公信-5, 陆海互信-4）。',
+          sealTag: '掩过饰非',
+        },
+        {
+          id: 'ichigo_balance',
+          label: '报导大陆推进的同时承认印缅战线受阻、兵站断绝',
+          description: '公信力(+4)、互信(+4)与内阁务实(+5)同步回暖。',
+          sealTag: '兼报实情',
+        },
+      ],
     };
   }
 
@@ -760,8 +1381,61 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
           label: peacefulShift ? '配合新内阁逐步降调狂热宣传，释放现实信号' : '全版刊发“一亿玉碎、决战本土”动员号外',
           description: peacefulShift
             ? '开启“早期有条件终战谈判”路线可能。'
-            : '短期强拉士气(+8)，但公信力与帝国体面进一步滑向无底深渊。',
+            : '短期强拉士气(+7)，但公信力与帝国体面进一步滑向无底深渊。',
           sealTag: peacefulShift ? '倒阁成功' : '决战动员',
+        },
+      ],
+    };
+  }
+
+  if (publishedTurn === 70) {
+    return {
+      id: 'tp_leyte_gulf',
+      dateLabel: '昭和19年(1944)11月上旬',
+      title: '必然节点 · 莱特湾大海战与“神风特攻”初现',
+      category: 'MANDATORY',
+      diverged: false,
+      summary: '联合舰队在莱特湾几近全军覆没，南洋至本土的最后一条油路濒临彻底断绝（石油-220万桶）；同期神风特别攻击队首次出击，军部正狂热炒作“台湾冲航空战十一艘美航母沉没”。',
+      politicalCause: '海上决战主力丧失，南洋石油运输进入垂死挣扎。',
+      choices: [
+        {
+          id: 'leyte_taiwan_lie',
+          label: '照登海军部“台湾冲大捷击沉敌航母十一艘、神风必胜”号外',
+          description: '令东京街头最后一次狂欢(士气+8)，然虚假战果彻底窒息冷静评估(公信-12, 务实-8)。',
+          sealTag: '台湾冲神话',
+        },
+        {
+          id: 'leyte_sober_crisis',
+          label: '压低台湾冲虚报数字，强调菲岛决战与油路危殆之严重性',
+          description: '沉重打击民间乐观幻想(士气-6)，但守住公信底线(+7)与内阁清醒(+8)。',
+          sealTag: '直面危局',
+        },
+      ],
+    };
+  }
+
+  if (publishedTurn === 76) {
+    const canHeed = state.cabinetRealism >= 62 && state.credibility >= 40;
+    return {
+      id: 'tp_konoe_memorial',
+      dateLabel: '昭和20年(1945)2月上旬',
+      title: canHeed ? '历史分歧 · 近卫上奏获重臣联署，秘密停战试探加速' : '强硬封杀 · 近卫上奏遭陆军宪兵严密监控',
+      category: 'DIVERGENCE',
+      diverged: canHeed,
+      summary: canHeed
+        ? '硫磺岛血战与B-29夜袭之际，前首相近卫文麿呈递《近卫上奏文》直言败局已定。因内阁重臣手握真实档案，木户与米内成功开启外交试探窗口！'
+        : '近卫文麿奏言战争已败且须防赤化，却被军部主战派斥为“败战主义”，本土决战宣传机器继续全速空转。',
+      politicalCause: canHeed
+        ? `内阁务实(${state.cabinetRealism})与公信基础(${state.credibility})支撑重臣在宫中形成停战共识。`
+        : '主战派对真实战损仍维持舆论遮蔽，和平声音无法上达天听。',
+      choices: [
+        {
+          id: 'konoe_ack',
+          label: canHeed ? '配合宫廷审慎口径，逐步停止虚妄“大捷”宣传' : '继续刊印“本土决战必胜”动员社论',
+          description: canHeed
+            ? '正式开启外交密约渠道(务实+8)，若稳住西南诸岛防线有望避免终极惨剧。'
+            : '短期强保士气(+4)，公信与理性持续枯竭(-6)。',
+          sealTag: canHeed ? '上奏生机' : '玉碎滑坡',
         },
       ],
     };
@@ -791,8 +1465,8 @@ function checkEndingCondition(state: GameState): GameState['ending'] | null {
     return {
       id: 'ending_early_peace',
       title: '历史分歧 · 停战密约与体面终局',
-      subtitle: `${state.dateLabel} · 经由瑞士与苏联渠道达成停战`,
-      verdict: '由于您在大本营报道部长期克制盲目粉饰，保留了内阁重臣（木户、米内、重光）对真实战局的清醒判断。在东条下野、本土日渐濒临毁灭之前，政府成功通过外交渠道接受波茨坦调整条件，避免了冲绳惨烈玉碎与原爆悲剧。',
+      subtitle: `${state.dateLabel} · 经由瑞士与中立国渠道达成停战`,
+      verdict: '由于您在大本营报道部长期克制盲目粉饰，保留了内阁重臣（木户、米内、重光）对真实战局与海上补给崩溃的清醒判断。在东条下野、本土日渐濒临毁灭之前，政府成功通过外交渠道接受波茨坦调整条件，避免了冲绳惨烈玉碎与原爆悲剧。',
       historicalComparison: '与史实1945年8月惨烈终战相比，帝国提前数月以相对克制的代价停止了无谓消耗。',
     };
   }
@@ -803,15 +1477,15 @@ function checkEndingCondition(state: GameState): GameState['ending'] | null {
         id: 'ending_yamamoto_stalemate',
         title: '历史分歧 · 耗尽血脉后的有条件终战',
         subtitle: `${state.dateLabel} · 联合舰队残部保全与帝国降伏`,
-        verdict: '山本五十六在1943年侥幸存活，使联合舰队在马里亚纳与西南诸岛保留了更严谨的战术克制，拖延了美军推进节奏。但工业国力的鸿沟终究无法仅靠战术或宣传弥补，帝国最终仍在绝对物资枯竭中走向终战。',
-        historicalComparison: '关键人物山本五十六幸存延缓了海军崩盘，但战局底线仍由太平洋工业产能决定。',
+        verdict: '山本五十六在1943年侥幸存活，使联合舰队在马里亚纳与西南诸岛保留了更严谨的战术克制，拖延了美军推进节奏。但南洋油路断绝与商船队枯竭终究无法仅靠战术或宣传弥补，帝国最终仍在绝对物资枯竭中走向终战。',
+        historicalComparison: '关键人物山本五十六幸存延缓了海军崩盘，但战局底线仍由太平洋工业产能与海运补给决定。',
       };
     }
     return {
       id: 'ending_historical_surrender',
       title: '史实终局 · 玉音放送与大本营解散',
       subtitle: `${state.dateLabel} · 太平洋战争落幕`,
-      verdict: '从珍珠港的狂热号外到本土焦土上的终战诏书，大本营发表记录了帝国从巅峰幻梦坠入残酷现实的全过程。高层早已在机密电文中知晓结局，唯有千万国民在最后一日才知“转进”二字的真正分量。',
+      verdict: '从珍珠港的狂热号外到本土焦土上的终战诏书，大本营发表记录了帝国从巅峰幻梦坠入残酷现实的全过程。高层早已在机密电文中知晓南洋油路与船团覆灭的结局，唯有千万国民在最后一日才知“转进”二字的真正分量。',
       historicalComparison: '整体战局与史实基本吻合，您的每半月战报深刻塑造了战时民众记忆与军政裂痕。',
     };
   }
@@ -828,29 +1502,108 @@ export function applyTurningPointChoice(state: GameState, choiceId: string): Gam
   let interserviceTrust = state.interserviceTrust;
   let cabinetRealism = state.cabinetRealism;
   const flags = { ...state.flags };
+  const supply = { ...state.supply };
   const figures: Record<FigureId, HistoricalFigure> = JSON.parse(JSON.stringify(state.figures));
+  const theaters: Record<TheaterId, TheaterState> = JSON.parse(JSON.stringify(state.theaters));
 
-  if (tp.id === 'tp_singapore') {
+  if (tp.id === 'tp_hongkong') {
+    if (choiceId === 'hk_triumph') {
+      morale = clamp(morale + 6, 0, 100);
+      cabinetRealism = clamp(cabinetRealism - 3, 0, 100);
+      figures.tojo.lastComment = '“香港既下，英夷百年东方门户尽归皇军！”';
+    } else {
+      morale = clamp(morale + 2, 0, 100);
+      cabinetRealism = clamp(cabinetRealism + 4, 0, 100);
+      supply.escortReadiness = clamp(supply.escortReadiness + 4, 10, 100);
+      figures.terauchi.lastComment = '“九龙船坞若能及时整修，南方船团补给中继便多一重保障。”';
+    }
+  } else if (tp.id === 'tp_singapore') {
     if (choiceId === 'singapore_triumph') {
       morale = clamp(morale + 10, 0, 100);
       cabinetRealism = clamp(cabinetRealism - 8, 0, 100);
+      supply.escortReadiness = clamp(supply.escortReadiness - 4, 10, 100);
       figures.tojo.lastComment = '“皇威远播昭南，此乃大东亚千年基业之始！”';
       figures.yamashita.lastComment = '“攻克要塞实属险胜，东京如此欢呼，莫非已忘美英余力？”';
     } else {
       morale = clamp(morale + 5, 0, 100);
       credibility = clamp(credibility + 4, 0, 100);
       cabinetRealism = clamp(cabinetRealism + 6, 0, 100);
+      supply.escortReadiness = clamp(supply.escortReadiness + 4, 10, 100);
       figures.yamamoto.lastComment = '“新加坡虽下，然前方万里海疆方才显出补给之艰，报道部能出此戒言，实属难得。”';
+    }
+  } else if (tp.id === 'tp_dei_oil') {
+    if (choiceId === 'dei_complacent') {
+      morale = clamp(morale + 8, 0, 100);
+      cabinetRealism = clamp(cabinetRealism - 6, 0, 100);
+      supply.escortReadiness = clamp(supply.escortReadiness - 6, 10, 100);
+      supply.oilStockpile = clamp(supply.oilStockpile + 120, 0, 5200);
+      figures.nagano.lastComment = '“南方油田既入掌中，联合舰队大可放手纵横太平洋！”';
+    } else {
+      supply.escortReadiness = clamp(supply.escortReadiness + 8, 10, 100);
+      cabinetRealism = clamp(cabinetRealism + 6, 0, 100);
+      supply.oilStockpile = clamp(supply.oilStockpile + 280, 0, 5200);
+      figures.yonai.lastComment = '“夺油易，运油回东京湾难！报道部提醒扩编油轮护航总算切中要害。”';
+    }
+  } else if (tp.id === 'tp_doolittle') {
+    if (choiceId === 'doolittle_deny') {
+      morale = clamp(morale - 2, 0, 100);
+      credibility = clamp(credibility - 4, 0, 100);
+      cabinetRealism = clamp(cabinetRealism - 3, 0, 100);
+      figures.kido.lastComment = '“市民皆亲见美机掠过帝都上空，报纸却矢口淡化，宫中颇感不安。”';
+    } else {
+      morale = clamp(morale - 4, 0, 100);
+      cabinetRealism = clamp(cabinetRealism + 5, 0, 100);
+      supply.escortReadiness = clamp(supply.escortReadiness + 5, 10, 100);
+      figures.anami.lastComment = '“本土防空警钟既敲，航空队务必日夜严阵以待。”';
+    }
+  } else if (tp.id === 'tp_coral_sea') {
+    if (choiceId === 'coral_hype') {
+      morale = clamp(morale + 6, 0, 100);
+      credibility = clamp(credibility - 6, 0, 100);
+      cabinetRealism = clamp(cabinetRealism - 6, 0, 100);
+      figures.yamamoto.lastComment = '“明明未竟全功且翔鹤负伤，报道部却大吹美航母全灭，军令部岂不更加昏头？”';
+    } else {
+      credibility = clamp(credibility + 4, 0, 100);
+      cabinetRealism = clamp(cabinetRealism + 5, 0, 100);
+      interserviceTrust = clamp(interserviceTrust + 3, 0, 100);
+      figures.koga.lastComment = '“如实说明翔鹤进坞整修、暂缓莫尔兹比攻略，方是负重致远之态。”';
     }
   } else if (tp.id === 'tp_midway_prep') {
     flags.midwayAlerted = tp.diverged;
     if (tp.diverged) {
       cabinetRealism = clamp(cabinetRealism + 5, 0, 100);
+      supply.escortReadiness = clamp(supply.escortReadiness + 4, 10, 100);
       figures.yamamoto.lastComment = '“总算有人听进联合舰队的索敌忧虑了。机动部队将严守无线电静默并加强双层巡逻。”';
     } else {
       morale = clamp(morale + 4, 0, 100);
       cabinetRealism = clamp(cabinetRealism - 6, 0, 100);
       figures.nagano.lastComment = '“大本营上下同心，必将在中途岛一举迫使美太平洋舰队屈膝！”';
+    }
+  } else if (tp.id === 'tp_guadalcanal_landing') {
+    if (choiceId === 'guad_conceal') {
+      morale = clamp(morale + 3, 0, 100);
+      credibility = clamp(credibility - 5, 0, 100);
+      supply.escortReadiness = clamp(supply.escortReadiness - 5, 10, 100);
+      figures.ozawa.lastComment = '“驱逐舰天天夜里当运输船使唤，东京还在宣传南太平洋稳固……”';
+    } else {
+      cabinetRealism = clamp(cabinetRealism + 6, 0, 100);
+      supply.escortReadiness = clamp(supply.escortReadiness + 5, 10, 100);
+      figures.terauchi.lastComment = '“报道部终于向内阁递了真话——所罗门正在抽干南方船团。”';
+    }
+  } else if (tp.id === 'tp_guadalcanal_evac') {
+    flags.guadalcanalEvacuated = tp.diverged;
+    if (tp.diverged) {
+      theaters.solomons.activeFront = false;
+      theaters.rabaul.axisControl = clamp(theaters.rabaul.axisControl + 12, 0, 100);
+      supply.merchantFleetTons = clamp(supply.merchantFleetTons + 35, 65, 720);
+      supply.escortReadiness = clamp(supply.escortReadiness + 6, 10, 100);
+      cabinetRealism = clamp(cabinetRealism + 5, 0, 100);
+      figures.yamashita.lastComment = '“及时从瓜岛抽身，总算保住了数万陆军精锐与宝贵船团。”';
+    } else {
+      supply.merchantFleetTons = clamp(supply.merchantFleetTons - 35, 65, 720);
+      supply.escortReadiness = clamp(supply.escortReadiness - 4, 10, 100);
+      interserviceTrust = clamp(interserviceTrust - 6, 0, 100);
+      figures.sugiyama.lastComment = '“海军连个滩头都护不住，还怪陆军多要了几万吨征用船！”';
     }
   } else if (tp.id === 'tp_yamamoto') {
     flags.yamamotoSurvived = tp.diverged;
@@ -877,6 +1630,56 @@ export function applyTurningPointChoice(state: GameState, choiceId: string): Gam
         figures.yonai.lastComment = '“山本君去了……大本营终于敢直面一次真正沉重的噩耗了。”';
       }
     }
+  } else if (tp.id === 'tp_attu_gyokusai') {
+    if (choiceId === 'attu_gyokusai_word') {
+      morale = clamp(morale + 5, 0, 100);
+      cabinetRealism = clamp(cabinetRealism - 5, 0, 100);
+      figures.shigemitsu.lastComment = '“‘玉碎’二字一经见报，便再难用理性语言向国民解释如何收拾残局了。”';
+    } else {
+      morale = clamp(morale - 4, 0, 100);
+      credibility = clamp(credibility + 5, 0, 100);
+      cabinetRealism = clamp(cabinetRealism + 6, 0, 100);
+      figures.kido.lastComment = '“直书孤岛断补战殁，虽令人悲恸，总比沉溺词藻麻醉强些。”';
+    }
+  } else if (tp.id === 'tp_absolute_perimeter') {
+    flags.perimeterTightened = tp.diverged;
+    if (tp.diverged) {
+      supply.escortReadiness = clamp(supply.escortReadiness + 8, 10, 100);
+      theaters.marianas.axisPower = clamp(theaters.marianas.axisPower + 10, 10, 100);
+      theaters.truk.axisPower = clamp(theaters.truk.axisPower + 8, 10, 100);
+      cabinetRealism = clamp(cabinetRealism + 5, 0, 100);
+      figures.koga.lastComment = '“防线收束至马里亚纳与加罗林后，海军护航总司令部终于腾得出驱逐舰。”';
+    } else {
+      supply.escortReadiness = clamp(supply.escortReadiness - 5, 10, 100);
+      interserviceTrust = clamp(interserviceTrust - 5, 0, 100);
+      figures.terauchi.lastComment = '“外围防线到处伸手要船要弹，可货轮却一天少似一天！”';
+    }
+  } else if (tp.id === 'tp_truk_hailstone') {
+    supply.merchantFleetTons = clamp(supply.merchantFleetTons - 25, 65, 720);
+    supply.oilStockpile = clamp(supply.oilStockpile - 240, 0, 5200);
+    theaters.truk.axisControl = clamp(theaters.truk.axisControl - 14, 0, 100);
+    if (choiceId === 'truk_blackout') {
+      credibility = clamp(credibility - 6, 0, 100);
+      cabinetRealism = clamp(cabinetRealism - 4, 0, 100);
+    } else {
+      morale = clamp(morale - 4, 0, 100);
+      supply.escortReadiness = clamp(supply.escortReadiness + 9, 10, 100);
+      cabinetRealism = clamp(cabinetRealism + 6, 0, 100);
+      figures.shimada.lastComment = '“特鲁克遇袭后，护卫总司令部总算获准统一调配反潜海防舰与护航航母。”';
+    }
+  } else if (tp.id === 'tp_ichigo_imphal') {
+    if (choiceId === 'ichigo_mask') {
+      morale = clamp(morale + 5, 0, 100);
+      credibility = clamp(credibility - 5, 0, 100);
+      interserviceTrust = clamp(interserviceTrust - 4, 0, 100);
+      theaters.burma.axisControl = clamp(theaters.burma.axisControl - 10, 0, 100);
+      figures.umezu.lastComment = '“缅甸第15军官兵饿毙山野，东京报纸却还在欢呼大陆打通……”';
+    } else {
+      credibility = clamp(credibility + 4, 0, 100);
+      interserviceTrust = clamp(interserviceTrust + 4, 0, 100);
+      cabinetRealism = clamp(cabinetRealism + 5, 0, 100);
+      theaters.burma.axisControl = clamp(theaters.burma.axisControl - 8, 0, 100);
+    }
   } else if (tp.id === 'tp_tojo_crisis') {
     if (tp.diverged) {
       flags.tojoResigned = true;
@@ -896,7 +1699,35 @@ export function applyTurningPointChoice(state: GameState, choiceId: string): Gam
       figures.tojo.lastComment = '“值此皇国兴废之际，岂容懦夫议和？全体国民当以竹枪护国！”';
       figures.anami.lastComment = '“本土决战既定，航空部队唯有一死以报国。”';
     }
+  } else if (tp.id === 'tp_leyte_gulf') {
+    supply.oilStockpile = clamp(supply.oilStockpile - 220, 0, 5200);
+    theaters.philippines.axisControl = clamp(theaters.philippines.axisControl - 18, 0, 100);
+    if (choiceId === 'leyte_taiwan_lie') {
+      morale = clamp(morale + 8, 0, 100);
+      credibility = clamp(credibility - 12, 0, 100);
+      cabinetRealism = clamp(cabinetRealism - 8, 0, 100);
+      figures.yonai.lastComment = '“把毁灭性的莱特湾惨败吹成台湾冲十一条美航母沉没，还有比这更荒唐的欺君之举吗！”';
+    } else {
+      morale = clamp(morale - 6, 0, 100);
+      credibility = clamp(credibility + 7, 0, 100);
+      cabinetRealism = clamp(cabinetRealism + 8, 0, 100);
+      supply.escortReadiness = clamp(supply.escortReadiness + 4, 10, 100);
+      figures.ozawa.lastComment = '“机动部队诱敌几乎倾覆……幸而东京没有把悲壮的牺牲写成荒谬的儿戏。”';
+    }
+  } else if (tp.id === 'tp_konoe_memorial') {
+    if (tp.diverged) {
+      flags.peaceChannelOpen = true;
+      cabinetRealism = clamp(cabinetRealism + 8, 0, 100);
+      figures.kido.stance = '主和';
+      figures.kido.lastComment = '“近卫公之上奏文已结合大本营实录档案呈报，当速谋外交体面终战。”';
+    } else {
+      morale = clamp(morale + 4, 0, 100);
+      credibility = clamp(credibility - 6, 0, 100);
+      figures.anami.lastComment = '“军心既未散，岂可自乱阵脚，当战至本土最后一兵！”';
+    }
   }
+
+  const net = recalculateSupplyNetwork(theaters, supply, flags, state.turn, 0, interserviceTrust);
 
   const nextState: GameState = {
     ...state,
@@ -904,6 +1735,8 @@ export function applyTurningPointChoice(state: GameState, choiceId: string): Gam
     credibility,
     interserviceTrust,
     cabinetRealism,
+    supply: net.supply,
+    theaters: net.theaters,
     flags,
     figures,
     pendingTurningPoint: null,
@@ -930,11 +1763,13 @@ export function publishAndAdvanceTurn(
   let credDelta = 0;
   let trustDelta = 0;
   let realismDelta = 0;
+  let escortDelta = 0;
 
   if (sealType === 'SUPPRESSED') {
     moraleDelta = -5;
     credDelta = -2;
     realismDelta = +3;
+    escortDelta = +1;
   } else {
     const hypeBoost = Math.min(
       8,
@@ -956,11 +1791,14 @@ export function publishAndAdvanceTurn(
     if (rendered.discrepancyScore <= 15) {
       credDelta = +3;
       realismDelta += 3;
+      escortDelta += 3;
     } else if (rendered.discrepancyScore <= 35) {
       credDelta = -1;
+      escortDelta += 0;
     } else {
       credDelta = -Math.round((rendered.discrepancyScore - 26) / 9);
       realismDelta -= 2;
+      escortDelta -= Math.round((rendered.discrepancyScore - 30) / 14);
     }
 
     if (state.currentReport.battles.some((b) => b.theaterId === 'homeland') && rendered.discrepancyScore > 25) {
@@ -970,6 +1808,7 @@ export function publishAndAdvanceTurn(
   }
 
   trustDelta += draft.source === 'CABINET' ? 3 : -2;
+  if (draft.source === 'CABINET') escortDelta += 3;
   if (rO.carriers >= 2 && claims.ownCarriers === 0) {
     trustDelta -= 4;
   }
@@ -979,6 +1818,7 @@ export function publishAndAdvanceTurn(
   const nextCredibility = clamp(Math.round(state.credibility + credDelta), 0, 100);
   const nextTrust = clamp(Math.round(state.interserviceTrust + trustDelta), 0, 100);
   const nextRealism = clamp(Math.round(state.cabinetRealism + realismDelta), 0, 100);
+  const nextEscortReadiness = clamp(Math.round(state.supply.escortReadiness + escortDelta), 10, 100);
 
   const figures: Record<FigureId, HistoricalFigure> = JSON.parse(JSON.stringify(state.figures));
   const claimedTotalEnemyShips = claims.alliedCarriers + claims.alliedBattleships + claims.alliedEscorts;
@@ -1003,13 +1843,15 @@ export function publishAndAdvanceTurn(
 
   figures.terauchi.trust = clamp(figures.terauchi.trust + Math.round(draft.armyBias * 0.7), 0, 100);
   figures.terauchi.lastComment =
-    state.currentReport.totalMerchantLost > 25
-      ? `“南方油田与粮食运不回本土！船团半月沉了${state.currentReport.totalMerchantLost}千吨，大本营还只顾吹嘘海战？”`
+    state.currentReport.totalMerchantLost > 25 || state.supply.supplyEfficiency < 75
+      ? `“南方油田与粮食运不回本土！半月沉船${state.currentReport.totalMerchantLost}千吨、海运效率跌至${state.supply.supplyEfficiency}%，大本营还只顾吹嘘海战？”`
       : '“南方军各线推进尚算稳妥，希冀国内舆论持续支持补给扩充。”';
 
   figures.yamashita.trust = clamp(figures.yamashita.trust + (rendered.discrepancyScore <= 30 ? 3 : -2), 0, 100);
   figures.yamashita.lastComment =
-    rendered.discrepancyScore > 50
+    state.currentReport.isolatedTheaters.length > 2
+      ? `“${state.currentReport.isolatedTheaters.slice(0, 2).join('、')}等战区已断补孤立，东京报馆却还在画击沉美舰的饼！”`
+      : rendered.discrepancyScore > 50
       ? '“东京报馆里的老爷们动动笔杆就击沉了美军整支舰队，可前线的粮食与炮弹却一箱没多。”'
       : '“一线部队只看重实打实的兵员与弹药补给。”';
 
@@ -1047,12 +1889,14 @@ export function publishAndAdvanceTurn(
   figures.shimada.trust = clamp(figures.shimada.trust + Math.round(draft.navyBias * 0.7), 0, 100);
   figures.shimada.lastComment =
     state.currentReport.totalMerchantLost > 25
-      ? `“本月商船沉没已达${state.currentReport.totalMerchantLost}千吨，绝不可写入公报，否则民心必乱。”`
+      ? `“本月商船沉没已达${state.currentReport.totalMerchantLost}千吨（现存${state.supply.merchantFleetTons}万吨），绝不可写入公报，否则民心必乱。”`
       : '“海军省会配合隐匿船厂抢修实情。”';
 
   figures.koga.trust = clamp(figures.koga.trust + (rendered.discrepancyScore <= 30 ? 3 : -3), 0, 100);
   figures.koga.lastComment =
-    rO.battleships + rO.carriers > 0 && claims.ownBattleships + claims.ownCarriers === 0
+    state.supply.oilStockpile < 1500
+      ? `“全军石油储备仅剩${state.supply.oilStockpile}万桶，连主力舰出海演练的燃油都要精打细算了。”`
+      : rO.battleships + rO.carriers > 0 && claims.ownBattleships + claims.ownCarriers === 0
       ? '“主力舰沉伤终究纸包不住火，水兵家眷的抚恤通知早晚会传遍军港。”'
       : '“舰队整补尚需时日，望大本营勿催逼无谓决战。”';
 
@@ -1066,15 +1910,15 @@ export function publishAndAdvanceTurn(
   figures.yonai.stance = nextRealism >= 62 ? '主和' : '慎重';
   figures.yonai.lastComment =
     rendered.discrepancyScore > 50
-      ? '“报纸印击沉敌航母越响亮，东京湾的油槽与飞机制造厂就越绝望。”'
-      : '“难得这份公报保留了几分清醒余地。”';
+      ? `“报纸印击沉敌航母越响亮，东京湾的油槽（${state.supply.oilStockpile}万桶）与船坞就越绝望。”`
+      : '“难得这份公报保留了几分清醒余地，护航戒备也能多添一分。”';
 
   figures.kido.trust = clamp(figures.kido.trust + Math.round(draft.cabinetBias * 0.6), 0, 100);
   figures.kido.stance = nextRealism >= 68 ? '主和' : nextRealism >= 52 ? '焦虑' : '慎重';
   figures.kido.lastComment =
     nextCredibility < 40
       ? '“民间风传街头已不信报纸之击沉战果数，此风若长，实非宫中所愿见。”'
-      : '“已将真实舰船战损呈御览，对外发表尚在可控之内。”';
+      : '“已将真实舰船战损与油料台账呈御览，对外发表尚在可控之内。”';
 
   figures.shigemitsu.trust = clamp(figures.shigemitsu.trust + (rendered.discrepancyScore < 30 ? 3 : -3), 0, 100);
   figures.shigemitsu.stance = nextRealism >= 58 ? '主和' : '慎重';
@@ -1118,6 +1962,10 @@ export function publishAndAdvanceTurn(
     credibility: nextCredibility,
     interserviceTrust: nextTrust,
     cabinetRealism: nextRealism,
+    supply: {
+      ...state.supply,
+      escortReadiness: nextEscortReadiness,
+    },
     figures,
     archive: [archiveEntry, ...state.archive],
     lastHeadline: rendered.headline,
@@ -1150,6 +1998,7 @@ export function publishAndAdvanceTurn(
     half: cal.half,
     dateLabel: cal.dateLabel,
     theaters: sim.theaters,
+    supply: sim.supply,
     flags: sim.flags,
     currentReport: sim.report,
     currentDrafts: nextDrafts,

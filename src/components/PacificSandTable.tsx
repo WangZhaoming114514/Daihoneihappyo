@@ -183,7 +183,7 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
         ctx.fillText(cLabel.label, Math.round(gp.x * 2), Math.round(gp.y * 2));
       }
 
-      // 4. Supply lines
+      // 4. Supply lines (active, strained, or severed)
       const dashOffset = Math.floor(tick / 10) % 6;
       for (const route of SUPPLY_ROUTES) {
         const fromT = curTheaters[route.from];
@@ -197,12 +197,16 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
         const y2 = Math.round(p2.y * 2);
 
         const minSupply = Math.min(fromT.supplyLevel, toT.supplyLevel);
-        const bothAxis = fromT.axisControl >= 45 && toT.axisControl >= 30;
+        const routeBroken =
+          fromT.isolated ||
+          toT.isolated ||
+          fromT.axisControl < 38 ||
+          toT.axisControl < 15;
         const steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1));
 
-        let color = 'rgba(77, 92, 55, 0.55)';
-        if (!bothAxis) {
-          color = 'rgba(30, 58, 82, 0.35)';
+        let color = 'rgba(77, 92, 55, 0.58)';
+        if (routeBroken) {
+          color = 'rgba(30, 58, 82, 0.28)';
         } else if (minSupply < 42) {
           color = 'rgba(173, 38, 31, 0.78)';
         } else if (minSupply < 68) {
@@ -211,13 +215,25 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
 
         ctx.fillStyle = color;
         for (let i = 0; i <= steps; i += 2) {
-          const phase = (i - dashOffset + 600) % 6;
+          const phase = routeBroken ? i % 8 : (i - dashOffset + 600) % 6;
           if (phase < 3) {
             const t = steps === 0 ? 0 : i / steps;
             const px = Math.round(x1 + (x2 - x1) * t);
             const py = Math.round(y1 + (y2 - y1) * t);
             ctx.fillRect(px, py, 2, 2);
           }
+        }
+
+        // Draw severed crimson X mark on broken axis routes where one end was still contested/garrisoned
+        if (!isPreview && routeBroken && (fromT.axisControl >= 22 || toT.axisControl >= 22)) {
+          const mx = Math.round((x1 + x2) / 2);
+          const my = Math.round((y1 + y2) / 2);
+          ctx.fillStyle = '#AD261F';
+          ctx.fillRect(mx - 2, my - 2, 2, 2);
+          ctx.fillRect(mx + 1, my - 2, 2, 2);
+          ctx.fillRect(mx, my, 2, 2);
+          ctx.fillRect(mx - 2, my + 1, 2, 2);
+          ctx.fillRect(mx + 1, my + 1, 2, 2);
         }
       }
 
@@ -324,9 +340,9 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
           const cy = Math.round(gp.y * 2 + (cfg.dy ?? -9));
           const metrics = ctx.measureText(cfg.text);
           const padW = Math.ceil(metrics.width) + 4;
-          ctx.fillStyle = t.id === selId ? '#221D18' : 'rgba(247, 240, 220, 0.88)';
+          ctx.fillStyle = t.id === selId ? '#221D18' : t.isolated && t.axisControl >= 20 ? 'rgba(247, 224, 216, 0.92)' : 'rgba(247, 240, 220, 0.88)';
           ctx.fillRect(Math.round(cx - padW / 2), cy - 8, padW, 10);
-          ctx.fillStyle = t.id === selId ? '#F7F0DC' : '#221D18';
+          ctx.fillStyle = t.id === selId ? '#F7F0DC' : t.isolated && t.axisControl >= 20 ? '#AD261F' : '#221D18';
           ctx.fillText(cfg.text, cx, cy);
         });
       }

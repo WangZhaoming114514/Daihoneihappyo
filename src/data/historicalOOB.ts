@@ -1,7 +1,7 @@
 import { FigureId, HistoricalFigure, TheaterId, TheaterState } from '../types/game';
 
 export function createInitialTheaters(): Record<TheaterId, TheaterState> {
-  return {
+  const raw: Record<TheaterId, Omit<TheaterState, 'isolated' | 'supplyPath' | 'supplyNote'>> = {
     homeland: {
       id: 'homeland',
       name: '日本本土（东京·吴港·横须贺）',
@@ -717,6 +717,17 @@ export function createInitialTheaters(): Record<TheaterId, TheaterState> {
       ],
     },
   };
+
+  const result = {} as Record<TheaterId, TheaterState>;
+  (Object.keys(raw) as TheaterId[]).forEach((id) => {
+    result[id] = {
+      ...raw[id],
+      isolated: false,
+      supplyPath: [id],
+      supplyNote: '海上兵站线待命核验',
+    };
+  });
+  return result;
 }
 
 export function createInitialFigures(): Record<FigureId, HistoricalFigure> {

@@ -33,7 +33,7 @@ export interface UnitFormation {
   faction: FactionCode;
   unitType: 'FLEET' | 'ARMY' | 'AIR';
   commander: string;
-  strength: number; // 0-100
+  strength: number;
   maxStrength: number;
   notes: string;
 }
@@ -42,11 +42,14 @@ export interface TheaterState {
   id: TheaterId;
   name: string;
   japaneseName: string;
-  lon: number; // 94..208 (east-continuous)
-  lat: number; // -16..50
-  axisControl: number; // 0 = full Allied, 100 = full Axis
-  supplyLevel: number; // 0-100 Japanese supply integrity
-  axisPower: number; // Abstract combat power
+  lon: number;
+  lat: number;
+  axisControl: number;
+  supplyLevel: number; // 0-100 computed via graph logistics network
+  isolated: boolean; // True if no unbroken path to homeland/manchuria
+  supplyPath: TheaterId[]; // Traced path from supply source
+  supplyNote: string;
+  axisPower: number;
   alliedPower: number;
   activeFront: boolean;
   units: UnitFormation[];
@@ -56,6 +59,16 @@ export interface SupplyRoute {
   from: TheaterId;
   to: TheaterId;
   kind: 'SEA' | 'LAND' | 'AIR';
+}
+
+export interface SupplyNetworkState {
+  merchantFleetTons: number; // 万吨 (10k GRT), starts 630
+  requiredTonnage: number; // 万吨 needed to supply all active fronts
+  supplyEfficiency: number; // % 0-100
+  escortReadiness: number; // % 0-100 ASW & convoy escort priority
+  oilStockpile: number; // 万桶, starts 4300
+  oilDeltaLastTurn: number; // net oil change per turn
+  deiConnected: boolean; // True if DEI oilfields connected to Homeland
 }
 
 export interface LossBreakdown {
@@ -72,7 +85,7 @@ export interface BattleOutcome {
   attacker: 'AXIS' | 'ALLIES';
   ijaCasualties: number;
   ijnLosses: LossBreakdown;
-  ijnMerchantTonsLost: number;
+  ijnMerchantTonsLost: number; // in 千吨
   alliedLosses: LossBreakdown;
   alliedCasualties: number;
   controlDelta: number;
@@ -85,7 +98,10 @@ export interface RealTurnReport {
   battles: BattleOutcome[];
   totalIjaCasualties: number;
   totalIjnLosses: LossBreakdown;
-  totalMerchantLost: number;
+  totalMerchantLost: number; // 千吨
+  merchantBuilt: number; // 千吨
+  oilDelta: number; // 万桶
+  isolatedTheaters: string[];
   totalAlliedLosses: LossBreakdown;
   totalAlliedCasualties: number;
   strategicSummary: string;
@@ -192,13 +208,18 @@ export interface GameState {
   credibility: number;
   interserviceTrust: number;
   cabinetRealism: number;
+  supply: SupplyNetworkState;
   flags: {
+    hongkongFallen: boolean;
     singaporeFallen: boolean;
+    deiCaptured: boolean;
     doolittleRaided: boolean;
     midwayAlerted: boolean;
     midwayFought: boolean;
     guadalcanalStarted: boolean;
+    guadalcanalEvacuated: boolean;
     yamamotoSurvived: boolean | null;
+    perimeterTightened: boolean;
     tojoResigned: boolean;
     homelandBombing: boolean;
     peaceChannelOpen: boolean;

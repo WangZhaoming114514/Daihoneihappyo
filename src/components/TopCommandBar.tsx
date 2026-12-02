@@ -17,10 +17,10 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   onOpenArchive,
   onPause,
 }) => {
-  const { dateLabel, turn, morale, credibility, interserviceTrust, cabinetRealism } = gameState;
+  const { dateLabel, turn, morale, credibility, interserviceTrust, cabinetRealism, supply } = gameState;
 
   return (
-    <header className="w-full border-b-2 border-[#221D18] bg-[#E5D8B4] px-4 py-2 flex items-center justify-between gap-6">
+    <header className="w-full border-b-2 border-[#221D18] bg-[#E5D8B4] px-4 py-2 flex items-center justify-between gap-4">
       {/* Zone 1: Single-line title lockup */}
       <div className="flex items-baseline gap-2.5 whitespace-nowrap shrink-0">
         <span className="font-serif-archive font-black text-lg tracking-wide text-[#221D18]">
@@ -31,33 +31,54 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
         </span>
       </div>
 
-      {/* Zone 2: Four political & public gauges (unboxed tabular telemetry) */}
-      <div className="hidden lg:flex items-center gap-6 text-xs whitespace-nowrap">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[#564C40]">民间士气</span>
+      {/* Zone 2: Political & logistics telemetry (unboxed tabular telemetry) */}
+      <div className="hidden lg:flex items-center gap-3.5 text-xs whitespace-nowrap">
+        <div className="flex items-center gap-1">
+          <span className="text-[#564C40]">士气</span>
           <span className={`font-mono-tabular font-bold ${morale < 35 ? 'text-[#AD261F]' : 'text-[#221D18]'}`}>
             {morale}
           </span>
         </div>
         <span className="text-[#221D18]/25" aria-hidden="true">/</span>
-        <div className="flex items-center gap-1.5">
-          <span className="text-[#564C40]">发表公信</span>
+        <div className="flex items-center gap-1">
+          <span className="text-[#564C40]">公信</span>
           <span className={`font-mono-tabular font-bold ${credibility < 35 ? 'text-[#AD261F]' : 'text-[#221D18]'}`}>
             {credibility}
           </span>
         </div>
         <span className="text-[#221D18]/25" aria-hidden="true">/</span>
-        <div className="flex items-center gap-1.5">
-          <span className="text-[#564C40]">陆海互信</span>
+        <div className="flex items-center gap-1">
+          <span className="text-[#564C40]">互信</span>
           <span className={`font-mono-tabular font-bold ${interserviceTrust < 40 ? 'text-[#AD261F]' : 'text-[#4D5C37]'}`}>
             {interserviceTrust}
           </span>
         </div>
         <span className="text-[#221D18]/25" aria-hidden="true">/</span>
-        <div className="flex items-center gap-1.5">
-          <span className="text-[#564C40]">内阁务实</span>
+        <div className="flex items-center gap-1">
+          <span className="text-[#564C40]">务实</span>
           <span className="font-mono-tabular font-bold text-[#1E3A52]">
             {cabinetRealism}
+          </span>
+        </div>
+        <span className="hidden xl:inline text-[#221D18]/25" aria-hidden="true">|</span>
+        <div className="hidden xl:flex items-center gap-1">
+          <span className="text-[#564C40]">商船</span>
+          <span className={`font-mono-tabular font-bold ${supply.supplyEfficiency < 55 ? 'text-[#AD261F]' : 'text-[#221D18]'}`}>
+            {supply.merchantFleetTons}万t
+          </span>
+        </div>
+        <span className="hidden xl:inline text-[#221D18]/25" aria-hidden="true">/</span>
+        <div className="hidden xl:flex items-center gap-1">
+          <span className="text-[#564C40]">石油</span>
+          <span className={`font-mono-tabular font-bold ${supply.oilStockpile < 1000 ? 'text-[#AD261F]' : 'text-[#221D18]'}`}>
+            {supply.oilStockpile}万桶
+          </span>
+        </div>
+        <span className="hidden xl:inline text-[#221D18]/25" aria-hidden="true">/</span>
+        <div className="hidden xl:flex items-center gap-1">
+          <span className="text-[#564C40]">护航</span>
+          <span className={`font-mono-tabular font-bold ${supply.escortReadiness < 35 ? 'text-[#AD261F]' : 'text-[#4D5C37]'}`}>
+            {supply.escortReadiness}%
           </span>
         </div>
       </div>
