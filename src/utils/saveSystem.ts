@@ -1,3 +1,4 @@
+import { createInitialTheaters } from '../data/historicalOOB';
 import { GameState, TheaterId } from '../types/game';
 
 export interface SaveSlotData {
@@ -51,15 +52,27 @@ export function saveAutosave(gameState: GameState, selectedTheaterId: TheaterId)
   }
 }
 
+function hydrateSavedSlot(parsed: SaveSlotData): SaveSlotData | null {
+  if (!parsed?.gameState?.theaters || !parsed.gameState.supply?.routeTelemetry) {
+    return null;
+  }
+  const defaults = createInitialTheaters();
+  const mergedTheaters = { ...defaults, ...parsed.gameState.theaters };
+  return {
+    ...parsed,
+    gameState: {
+      ...parsed.gameState,
+      theaters: mergedTheaters,
+    },
+  };
+}
+
 export function loadAutosave(): SaveSlotData | null {
   try {
     const raw = window.localStorage.getItem(AUTOSAVE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SaveSlotData;
-    if (!parsed?.gameState?.theaters || !parsed.gameState.supply?.routeTelemetry) {
-      return null;
-    }
-    return parsed;
+    return hydrateSavedSlot(parsed);
   } catch {
     return null;
   }
@@ -102,10 +115,7 @@ export function loadManualSlot(slotId: (typeof MANUAL_SLOT_IDS)[number]): SaveSl
     const raw = window.localStorage.getItem(`${MANUAL_SLOT_PREFIX}${slotId}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SaveSlotData;
-    if (!parsed?.gameState?.theaters || !parsed.gameState.supply?.routeTelemetry) {
-      return null;
-    }
-    return parsed;
+    return hydrateSavedSlot(parsed);
   } catch {
     return null;
   }

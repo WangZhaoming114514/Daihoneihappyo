@@ -3,9 +3,9 @@ import { SupplyRoute, TheaterId } from '../types/game';
 export const MAP_GRID_W = 220;
 export const MAP_GRID_H = 136;
 
-export const LON_MIN = 88; // 88°E (Bay of Bengal / Eastern India)
+export const LON_MIN = 83; // 83°E (Eastern India / Bay of Bengal)
 export const LON_MAX = 208; // 152°W (East of Hawaii)
-export const LAT_MAX = 50; // 50°N (Manchuria / Kurils)
+export const LAT_MAX = 51; // 51°N (Manchuria / Primorsky / Kurils)
 export const LAT_MIN = -16; // 16°S (Northern Australia / Coral Sea)
 
 export function lonLatToGrid(lon: number, lat: number): { x: number; y: number } {
@@ -18,9 +18,10 @@ type Polygon = Array<[number, number]>;
 
 // Solid continuous continental Eurasia polygon so there are never interior sea gaps
 const CONTINENTAL_ASIA_POLY: Polygon = [
-  [88.0, 50.0],
-  [135.5, 50.0],
-  [135.2, 44.0],
+  [83.0, 51.0],
+  [136.5, 51.0],
+  [135.4, 44.2],
+  [132.0, 43.0],
   [130.5, 42.5],
   [129.0, 40.0],
   [129.4, 35.2],
@@ -64,8 +65,10 @@ const CONTINENTAL_ASIA_POLY: Polygon = [
   [94.3, 17.5],
   [92.5, 20.5],
   [91.4, 22.4],
-  [89.0, 21.8],
-  [88.0, 21.6],
+  [88.8, 21.8],
+  [86.5, 20.3],
+  [84.4, 18.8],
+  [83.0, 17.5],
 ];
 
 const ISLAND_POLYGONS: Array<{ name: string; pts: Polygon; ownerZone?: TheaterId }> = [
@@ -255,9 +258,12 @@ function pointInPoly(px: number, py: number, poly: Polygon): boolean {
 }
 
 function classifyMainlandZone(lon: number, lat: number): TheaterId {
+  if (lat >= 42.2 && lon >= 130.4) return 'vladivostok';
+  if (lon >= 124.3 && lon <= 130.6 && lat >= 34.5 && lat <= 41.2) return 'korea';
   if (lat >= 39.8 && lon >= 117.5) return 'manchuria';
+  if (lon < 92.2 && lat <= 27.5) return 'calcutta';
   if (lat <= 7.5 && lon >= 98.0 && lon <= 105.0) return 'malaya';
-  if (lat >= 10.0 && lat <= 22.0 && lon >= 92.0 && lon <= 98.2) return 'burma';
+  if (lat >= 10.0 && lat <= 22.5 && lon >= 92.2 && lon <= 98.2) return 'burma';
   if (lat >= 8.0 && lat <= 20.5 && lon > 98.2 && lon <= 103.6) return 'siam';
   if (lat >= 8.0 && lat <= 22.0 && lon > 103.6 && lon <= 110.0) return 'indochina';
   if (lon >= 113.0 && lon <= 115.6 && lat >= 21.5 && lat <= 23.2) return 'hongkong';
@@ -319,7 +325,8 @@ export const PIXEL_MAP_GRID: MapGridCell[] = (() => {
 })();
 
 export const SUPPLY_ROUTES: SupplyRoute[] = [
-  { id: 'r_hl_man', from: 'homeland', to: 'manchuria', kind: 'SEA', bidirectional: true, capacityKt: 145, baseRisk: 0.04, note: '关釜联络线与日本海大陆干线' },
+  { id: 'r_hl_kor', from: 'homeland', to: 'korea', kind: 'SEA', bidirectional: true, capacityKt: 165, baseRisk: 0.03, note: '关釜联络线（下关—釜山跨海干线）' },
+  { id: 'r_kor_man', from: 'korea', to: 'manchuria', kind: 'LAND', bidirectional: true, capacityKt: 155, baseRisk: 0.02, note: '京义线—安奉线朝鲜满洲大陆铁路' },
   { id: 'r_man_chn', from: 'manchuria', to: 'china', kind: 'LAND', bidirectional: true, capacityKt: 125, baseRisk: 0.03, note: '南满与华北铁路干线' },
   { id: 'r_hl_chn', from: 'homeland', to: 'china', kind: 'SEA', bidirectional: true, capacityKt: 95, baseRisk: 0.11, note: '东海上海—青岛航路' },
   { id: 'r_hl_oki', from: 'homeland', to: 'okinawa', kind: 'SEA', bidirectional: true, capacityKt: 115, baseRisk: 0.16, note: '鹿儿岛—那霸西南诸岛航线' },
@@ -329,6 +336,7 @@ export const SUPPLY_ROUTES: SupplyRoute[] = [
   { id: 'r_tw_ph', from: 'taiwan', to: 'philippines', kind: 'SEA', bidirectional: true, capacityKt: 96, baseRisk: 0.28, note: '巴士海峡跨海补给线' },
   { id: 'r_ic_siam', from: 'indochina', to: 'siam', kind: 'LAND', bidirectional: true, capacityKt: 76, baseRisk: 0.04, note: '西贡—曼谷陆路兵站线' },
   { id: 'r_siam_bur', from: 'siam', to: 'burma', kind: 'LAND', bidirectional: false, capacityKt: 48, baseRisk: 0.09, note: '泰缅铁路与边防山道（单向入缅）' },
+  { id: 'r_bur_cal', from: 'burma', to: 'calcutta', kind: 'LAND', bidirectional: false, capacityKt: 34, baseRisk: 0.14, note: '印缅边境英帕尔—阿萨姆进击线（单向）' },
   { id: 'r_siam_mal', from: 'siam', to: 'malaya', kind: 'LAND', bidirectional: true, capacityKt: 68, baseRisk: 0.06, note: '克拉地峡铁路公路' },
   { id: 'r_ic_mal', from: 'indochina', to: 'malaya', kind: 'SEA', bidirectional: true, capacityKt: 90, baseRisk: 0.24, note: '金兰湾—昭南海上运输线' },
   { id: 'r_mal_dei', from: 'malaya', to: 'dei', kind: 'SEA', bidirectional: true, capacityKt: 110, baseRisk: 0.30, note: '马六甲—巨港油轮双向干线' },
@@ -346,11 +354,10 @@ export const SUPPLY_ROUTES: SupplyRoute[] = [
 ];
 
 export const CARTOGRAPHIC_KANJI_LABELS: Array<{ label: string; lon: number; lat: number }> = [
-  { label: '朝鮮', lon: 127.6, lat: 37.5 },
-  { label: '日本海', lon: 133.5, lat: 39.2 },
+  { label: '日本海', lon: 134.8, lat: 39.2 },
   { label: '東支那海', lon: 124.2, lat: 29.0 },
   { label: '南支那海', lon: 114.4, lat: 14.2 },
-  { label: 'ベンガル湾', lon: 90.5, lat: 13.5 },
+  { label: 'ベンガル湾', lon: 89.2, lat: 13.5 },
   { label: '婆羅洲', lon: 114.6, lat: 1.5 },
   { label: '蘇門答臘', lon: 100.8, lat: -0.5 },
   { label: '珊瑚海', lon: 155.5, lat: -13.5 },

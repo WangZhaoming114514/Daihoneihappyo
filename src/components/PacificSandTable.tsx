@@ -28,117 +28,166 @@ interface PacificSandTableProps {
 const CANVAS_W = MAP_GRID_W * 2; // 440
 const CANVAS_H = MAP_GRID_H * 2; // 272
 
-// Authentic Japanese Kanji labels for all 21 clickable theaters with clean non-overlapping offsets
-const KANJI_LABELS: Record<TheaterId, { text: string; dx?: number; dy?: number }> = {
-  homeland: { text: '日本本土', dx: 0, dy: -11 },
-  manchuria: { text: '満洲', dx: 0, dy: -11 },
-  china: { text: '支那', dx: 0, dy: -11 },
-  taiwan: { text: '台湾', dx: 14, dy: -5 },
-  hongkong: { text: '香港', dx: -13, dy: -8 },
-  indochina: { text: '仏印', dx: 15, dy: -4 },
-  siam: { text: '暹羅', dx: -15, dy: 4 },
-  burma: { text: '緬甸', dx: 0, dy: -11 },
-  malaya: { text: '昭南', dx: -4, dy: 14 },
-  dei: { text: '蘭印', dx: 4, dy: 14 },
-  philippines: { text: '比律賓', dx: 16, dy: -4 },
-  okinawa: { text: '沖縄', dx: 14, dy: -8 },
-  iwo_jima: { text: '硫黄島', dx: 16, dy: -6 },
-  marianas: { text: '馬里亜納', dx: 18, dy: -5 },
-  truk: { text: '特魯克', dx: 14, dy: -6 },
-  rabaul: { text: '拉包爾', dx: -12, dy: -9 },
-  solomons: { text: '所羅門', dx: 15, dy: -9 },
-  australia: { text: '濠太剌利', dx: 0, dy: -10 },
-  wake: { text: '大鳥島', dx: 0, dy: -11 },
-  midway: { text: '中途島', dx: 0, dy: -11 },
-  hawaii: { text: '真珠湾', dx: 0, dy: -11 },
+// Authentic Japanese Kanji labels & dedicated non-overlapping flag offsets for all 24 clickable theaters
+const KANJI_LABELS: Record<
+  TheaterId,
+  { text: string; dx: number; dy: number; fx: number; fy: number }
+> = {
+  homeland: { text: '日本本土', dx: 30, dy: 2, fx: -8, fy: -19 },
+  korea: { text: '朝鮮', dx: -21, dy: 3, fx: 9, fy: -11 },
+  manchuria: { text: '満洲', dx: -22, dy: 3, fx: -7, fy: -18 },
+  vladivostok: { text: '浦塩斯徳', dx: 30, dy: 3, fx: -7, fy: -18 },
+  china: { text: '支那', dx: 0, dy: -10, fx: -24, fy: -6 },
+  taiwan: { text: '台湾', dx: 0, dy: 18, fx: -7, fy: -18 },
+  hongkong: { text: '香港', dx: -21, dy: 3, fx: -7, fy: 11 },
+  indochina: { text: '仏印', dx: 21, dy: 3, fx: -7, fy: 11 },
+  siam: { text: '暹羅', dx: -21, dy: 3, fx: -7, fy: 11 },
+  burma: { text: '緬甸', dx: 0, dy: -10, fx: 9, fy: -6 },
+  calcutta: { text: '加爾各答', dx: 8, dy: -10, fx: -14, fy: 10 },
+  malaya: { text: '昭南', dx: -21, dy: 3, fx: 9, fy: -11 },
+  dei: { text: '蘭印', dx: 0, dy: 18, fx: 9, fy: -11 },
+  philippines: { text: '比律賓', dx: 25, dy: 3, fx: -7, fy: 11 },
+  okinawa: { text: '沖縄', dx: 0, dy: 18, fx: -7, fy: -18 },
+  iwo_jima: { text: '硫黄島', dx: 25, dy: 3, fx: -7, fy: -18 },
+  marianas: { text: '馬里亜納', dx: 30, dy: 3, fx: -7, fy: -18 },
+  truk: { text: '特魯克', dx: 25, dy: 3, fx: -7, fy: -18 },
+  rabaul: { text: '拉包爾', dx: -25, dy: 3, fx: -7, fy: -18 },
+  solomons: { text: '所羅門', dx: 25, dy: 3, fx: -7, fy: -18 },
+  australia: { text: '濠太剌利', dx: 0, dy: -10, fx: -24, fy: -6 },
+  wake: { text: '大鳥島', dx: 0, dy: -10, fx: 9, fy: -6 },
+  midway: { text: '中途島', dx: 0, dy: -10, fx: 9, fy: -6 },
+  hawaii: { text: '真珠湾', dx: 0, dy: -10, fx: -24, fy: -6 },
 };
 
-type FlagKind = 'RISING_SUN' | 'USA' | 'UK' | 'ROC' | 'THAI' | 'USSR';
+type FlagKind =
+  | 'RISING_SUN'
+  | 'USA'
+  | 'UK'
+  | 'NETHERLANDS'
+  | 'AUSTRALIA'
+  | 'ROC'
+  | 'THAI'
+  | 'USSR';
 
 function drawPixelFlag(ctx: CanvasRenderingContext2D, x: number, y: number, kind: FlagKind): void {
   const w = 13;
   const h = 9;
+  // Clamp flag strictly inside canvas bounds
+  const px = Math.max(2, Math.min(CANVAS_W - w - 2, x));
+  const py = Math.max(2, Math.min(CANVAS_H - h - 4, y));
+
   // Crisp dark border + tiny flagpole
   ctx.fillStyle = '#221D18';
-  ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
-  ctx.fillRect(x - 1, y + h, 1, 3);
+  ctx.fillRect(px - 1, py - 1, w + 2, h + 2);
+  ctx.fillRect(px - 1, py + h, 1, 3);
 
   if (kind === 'RISING_SUN') {
     ctx.fillStyle = '#FAF4E4';
-    ctx.fillRect(x, y, w, h);
+    ctx.fillRect(px, py, w, h);
     ctx.fillStyle = '#B8231D';
-    // 16-ray pixel approximation centered at (x+5, y+4)
-    const cx = x + 5;
-    const cy = y + 4;
+    const cx = px + 5;
+    const cy = py + 4;
     ctx.fillRect(cx - 2, cy - 2, 5, 5);
-    ctx.fillRect(x, cy, w, 1);
-    ctx.fillRect(cx, y, 1, h);
-    ctx.fillRect(x, y, 2, 1);
-    ctx.fillRect(x + w - 2, y, 2, 1);
-    ctx.fillRect(x, y + h - 1, 2, 1);
-    ctx.fillRect(x + w - 2, y + h - 1, 2, 1);
-    ctx.fillRect(x + 2, y + 1, 1, 1);
-    ctx.fillRect(x + 9, y + 1, 1, 1);
-    ctx.fillRect(x + 2, y + 7, 1, 1);
-    ctx.fillRect(x + 9, y + 7, 1, 1);
+    ctx.fillRect(px, cy, w, 1);
+    ctx.fillRect(cx, py, 1, h);
+    ctx.fillRect(px, py, 2, 1);
+    ctx.fillRect(px + w - 2, py, 2, 1);
+    ctx.fillRect(px, py + h - 1, 2, 1);
+    ctx.fillRect(px + w - 2, py + h - 1, 2, 1);
+    ctx.fillRect(px + 2, py + 1, 1, 1);
+    ctx.fillRect(px + 9, py + 1, 1, 1);
+    ctx.fillRect(px + 2, py + 7, 1, 1);
+    ctx.fillRect(px + 9, py + 7, 1, 1);
   } else if (kind === 'USA') {
     for (let r = 0; r < h; r++) {
       ctx.fillStyle = r % 2 === 0 ? '#B8231D' : '#FAF4E4';
-      ctx.fillRect(x, y + r, w, 1);
+      ctx.fillRect(px, py + r, w, 1);
     }
     ctx.fillStyle = '#1C3B6E';
-    ctx.fillRect(x, y, 6, 5);
+    ctx.fillRect(px, py, 6, 5);
     ctx.fillStyle = '#FAF4E4';
-    ctx.fillRect(x + 1, y + 1, 1, 1);
-    ctx.fillRect(x + 3, y + 1, 1, 1);
-    ctx.fillRect(x + 2, y + 2, 1, 1);
-    ctx.fillRect(x + 1, y + 3, 1, 1);
-    ctx.fillRect(x + 3, y + 3, 1, 1);
+    ctx.fillRect(px + 1, py + 1, 1, 1);
+    ctx.fillRect(px + 3, py + 1, 1, 1);
+    ctx.fillRect(px + 2, py + 2, 1, 1);
+    ctx.fillRect(px + 1, py + 3, 1, 1);
+    ctx.fillRect(px + 3, py + 3, 1, 1);
   } else if (kind === 'UK') {
     ctx.fillStyle = '#1B3A70';
-    ctx.fillRect(x, y, w, h);
+    ctx.fillRect(px, py, w, h);
     ctx.fillStyle = '#FAF4E4';
-    ctx.fillRect(x + 5, y, 3, h);
-    ctx.fillRect(x, y + 3, w, 3);
-    // Saltire pixels
-    ctx.fillRect(x + 1, y + 1, 2, 1);
-    ctx.fillRect(x + 10, y + 1, 2, 1);
-    ctx.fillRect(x + 1, y + 7, 2, 1);
-    ctx.fillRect(x + 10, y + 7, 2, 1);
+    ctx.fillRect(px + 5, py, 3, h);
+    ctx.fillRect(px, py + 3, w, 3);
+    ctx.fillRect(px + 1, py + 1, 2, 1);
+    ctx.fillRect(px + 10, py + 1, 2, 1);
+    ctx.fillRect(px + 1, py + 7, 2, 1);
+    ctx.fillRect(px + 10, py + 7, 2, 1);
     ctx.fillStyle = '#B8231D';
-    ctx.fillRect(x + 6, y, 1, h);
-    ctx.fillRect(x, y + 4, w, 1);
+    ctx.fillRect(px + 6, py, 1, h);
+    ctx.fillRect(px, py + 4, w, 1);
+  } else if (kind === 'NETHERLANDS') {
+    // Dutch horizontal tricolour: Red / White / Cobalt Blue
+    ctx.fillStyle = '#AE1C28';
+    ctx.fillRect(px, py, w, 3);
+    ctx.fillStyle = '#FAF4E4';
+    ctx.fillRect(px, py + 3, w, 3);
+    ctx.fillStyle = '#21468B';
+    ctx.fillRect(px, py + 6, w, 3);
+  } else if (kind === 'AUSTRALIA') {
+    // Australian Blue Ensign: Union Jack canton + Commonwealth Star + Southern Cross
+    ctx.fillStyle = '#112C68';
+    ctx.fillRect(px, py, w, h);
+    // Miniature Union Jack in canton (6x5)
+    ctx.fillStyle = '#1B3A70';
+    ctx.fillRect(px, py, 6, 5);
+    ctx.fillStyle = '#FAF4E4';
+    ctx.fillRect(px + 2, py, 2, 5);
+    ctx.fillRect(px, py + 2, 6, 1);
+    ctx.fillStyle = '#B8231D';
+    ctx.fillRect(px + 2, py, 1, 5);
+    ctx.fillRect(px, py + 2, 6, 1);
+    // Commonwealth Star beneath canton
+    ctx.fillStyle = '#FAF4E4';
+    ctx.fillRect(px + 2, py + 6, 2, 2);
+    // Southern Cross stars on right fly
+    ctx.fillRect(px + 9, py + 1, 1, 1);
+    ctx.fillRect(px + 11, py + 3, 1, 1);
+    ctx.fillRect(px + 8, py + 4, 1, 1);
+    ctx.fillRect(px + 10, py + 6, 1, 1);
+    ctx.fillRect(px + 11, py + 5, 1, 1);
   } else if (kind === 'ROC') {
     ctx.fillStyle = '#B8231D';
-    ctx.fillRect(x, y, w, h);
+    ctx.fillRect(px, py, w, h);
     ctx.fillStyle = '#15346B';
-    ctx.fillRect(x, y, 6, 5);
+    ctx.fillRect(px, py, 6, 5);
     ctx.fillStyle = '#FAF4E4';
-    ctx.fillRect(x + 2, y + 1, 2, 3);
-    ctx.fillRect(x + 1, y + 2, 4, 1);
+    ctx.fillRect(px + 2, py + 1, 2, 3);
+    ctx.fillRect(px + 1, py + 2, 4, 1);
   } else if (kind === 'THAI') {
     ctx.fillStyle = '#B8231D';
-    ctx.fillRect(x, y, w, 2);
+    ctx.fillRect(px, py, w, 2);
     ctx.fillStyle = '#FAF4E4';
-    ctx.fillRect(x, y + 2, w, 1);
+    ctx.fillRect(px, py + 2, w, 1);
     ctx.fillStyle = '#1D2F5E';
-    ctx.fillRect(x, y + 3, w, 3);
+    ctx.fillRect(px, py + 3, w, 3);
     ctx.fillStyle = '#FAF4E4';
-    ctx.fillRect(x, y + 6, w, 1);
+    ctx.fillRect(px, py + 6, w, 1);
     ctx.fillStyle = '#B8231D';
-    ctx.fillRect(x, y + 7, w, 2);
+    ctx.fillRect(px, py + 7, w, 2);
   } else if (kind === 'USSR') {
     ctx.fillStyle = '#B8231D';
-    ctx.fillRect(x, y, w, h);
+    ctx.fillRect(px, py, w, h);
     ctx.fillStyle = '#E6B83A';
-    ctx.fillRect(x + 2, y + 2, 2, 2);
-    ctx.fillRect(x + 1, y + 3, 1, 1);
+    ctx.fillRect(px + 2, py + 2, 2, 2);
+    ctx.fillRect(px + 1, py + 3, 1, 1);
   }
 }
 
 function getTheaterFlag(t: TheaterState, turn: number): FlagKind {
   if (t.id === 'siam') return 'THAI';
-  if (t.id === 'homeland' || t.id === 'taiwan' || t.id === 'indochina') {
+  if (t.id === 'vladivostok') {
+    return t.axisControl >= 52 ? 'RISING_SUN' : 'USSR';
+  }
+  if (t.id === 'homeland' || t.id === 'korea' || t.id === 'taiwan' || t.id === 'indochina') {
     return t.axisControl >= 45 ? 'RISING_SUN' : 'USA';
   }
   if (t.id === 'manchuria') {
@@ -147,7 +196,19 @@ function getTheaterFlag(t: TheaterState, turn: number): FlagKind {
   if (t.id === 'china') {
     return t.axisControl >= 52 ? 'RISING_SUN' : 'ROC';
   }
-  if (t.id === 'hongkong' || t.id === 'malaya' || t.id === 'burma' || t.id === 'dei' || t.id === 'rabaul' || t.id === 'australia') {
+  if (t.id === 'dei') {
+    return t.axisControl >= 52 ? 'RISING_SUN' : 'NETHERLANDS';
+  }
+  if (t.id === 'australia') {
+    return t.axisControl >= 52 ? 'RISING_SUN' : 'AUSTRALIA';
+  }
+  if (
+    t.id === 'hongkong' ||
+    t.id === 'malaya' ||
+    t.id === 'burma' ||
+    t.id === 'calcutta' ||
+    t.id === 'rabaul'
+  ) {
     return t.axisControl >= 52 ? 'RISING_SUN' : 'UK';
   }
   if (t.id === 'solomons' && turn < 14) {
@@ -399,27 +460,7 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
         }
       }
 
-      // 6. Regional Pixel Flags (旭日旗 / 星条旗 / 米字旗 / 青天白日旗 / 泰・苏旗)
-      if (!isPreview) {
-        // Chongqing / Western China Nationalist ROC flag
-        const rocGp = lonLatToGrid(107.4, 29.6);
-        drawPixelFlag(ctx, Math.round(rocGp.x * 2), Math.round(rocGp.y * 2) - 4, 'ROC');
-
-        // Soviet Far East border watch flag north of Manchuria
-        const ussrGp = lonLatToGrid(129.8, 47.4);
-        drawPixelFlag(ctx, Math.round(ussrGp.x * 2), Math.round(ussrGp.y * 2) - 4, 'USSR');
-
-        // Per-theater sovereign/occupier flags
-        (Object.values(curTheaters) as TheaterState[]).forEach((t) => {
-          const gp = lonLatToGrid(t.lon, t.lat);
-          const cx = Math.round(gp.x * 2);
-          const cy = Math.round(gp.y * 2);
-          const flag = getTheaterFlag(t, curTurn);
-          drawPixelFlag(ctx, cx + 6, cy - 8, flag);
-        });
-      }
-
-      // 7. Theater markers & force comparison bars
+      // 6. Theater markers & force comparison bars (drawn before flags & labels so flags/labels stay sharp)
       (Object.values(curTheaters) as TheaterState[]).forEach((t) => {
         const gp = lonLatToGrid(t.lon, t.lat);
         const cx = Math.round(gp.x * 2);
@@ -472,6 +513,23 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
           ctx.fillRect(bx + axisW, by, barW - axisW, 1);
         }
       });
+
+      // 7. Regional Pixel Flags (positioned strictly clear of all Kanji labels)
+      if (!isPreview) {
+        // Chongqing / Western China Nationalist ROC rear flag
+        const rocGp = lonLatToGrid(103.5, 29.5);
+        drawPixelFlag(ctx, Math.round(rocGp.x * 2), Math.round(rocGp.y * 2) - 4, 'ROC');
+
+        // Per-theater sovereign/occupier flags using explicit non-overlapping fx/fy offsets
+        (Object.values(curTheaters) as TheaterState[]).forEach((t) => {
+          const gp = lonLatToGrid(t.lon, t.lat);
+          const cfg = KANJI_LABELS[t.id];
+          const cx = Math.round(gp.x * 2);
+          const cy = Math.round(gp.y * 2);
+          const flag = getTheaterFlag(t, curTurn);
+          drawPixelFlag(ctx, cx + cfg.fx, cy + cfg.fy, flag);
+        });
+      }
 
       // 8. Authentic Japanese Kanji theater labels
       if (!isPreview) {
@@ -555,7 +613,7 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="inline-block w-2.5 h-2.5 bg-[#1C3B6E] border border-[#221D18]" />
-              星条·米字·青天白日旗
+              美·英·荷·澳·苏·中旗
             </span>
           </div>
           <button
@@ -591,7 +649,7 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
         />
 
         <div className="pointer-events-none absolute left-2.5 bottom-2 px-2 py-0.5 bg-[#F7F0DC]/90 border border-[#221D18]/40 text-[11px] font-mono-tabular text-[#221D18]">
-          {dateLabel} · 要衝 21 箇所 · 交戦 {battles.length} 処
+          {dateLabel} · 要衝 24 箇所 · 交戦 {battles.length} 処
         </div>
       </div>
     </div>

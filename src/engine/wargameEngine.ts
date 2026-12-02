@@ -362,7 +362,9 @@ function recalculateSupplyNetwork(
       t.supplyDeliveredKt = t.axisControl >= 25 ? Math.round(t.supplyDemandKt * 0.16) : 0;
       t.supplyLevel = t.axisControl >= 25 ? clamp(Math.round((t.supplyDeliveredKt / t.supplyDemandKt) * 100), 10, 26) : 8;
       t.supplyNote =
-        t.axisControl < 15
+        tid === 'vladivostok' && t.axisControl < 15
+          ? '苏联远东军港（日苏中立条约对峙区，非皇军兵站网）'
+          : t.axisControl < 15
           ? '盟军掌控该战区，皇军无有效有向补给线'
           : '前向补给节点控制不足或航线中断，守军断补孤立！';
       if (t.axisControl >= 22 && tid !== 'australia') {
@@ -1038,6 +1040,11 @@ function simulateTurnBattles(
   if (nextTurn >= 66) theaters.philippines.activeFront = true;
   if (nextTurn >= 74) theaters.iwo_jima.activeFront = true;
   if (nextTurn >= 78) theaters.okinawa.activeFront = true;
+  if (nextTurn >= 89) {
+    // August 1945 Soviet Operation August Storm if war still continues
+    theaters.vladivostok.activeFront = true;
+    theaters.manchuria.activeFront = true;
+  }
 
   // Update Australia multi-stage readiness
   updateAustraliaTheaterStage(theaters, flags, state.supply.supplyEfficiency, nextTurn);
@@ -1070,7 +1077,7 @@ function simulateTurnBattles(
     const axisPhaseBoost = nextTurn <= 11 ? 1.16 : nextTurn <= 22 ? 0.96 : 0.82;
     const supplyMod = t.isolated ? 0.34 : 0.38 + (t.supplyLevel / 100) * 0.66;
 
-    if (tid !== 'homeland' && tid !== 'manchuria') {
+    if (tid !== 'homeland' && tid !== 'manchuria' && tid !== 'korea' && tid !== 'vladivostok') {
       t.alliedPower = clamp(
         Math.round(t.alliedPower + (nextTurn > 10 ? 1.15 * alliedIndustrialSurge * (0.65 + noise * 0.45) : -0.4)),
         12,
@@ -1095,7 +1102,14 @@ function simulateTurnBattles(
 
     if (!isActiveCampaign) return;
 
-    const isNavalTheater = tid !== 'china' && tid !== 'burma' && tid !== 'manchuria' && tid !== 'siam';
+    const isNavalTheater =
+      tid !== 'china' &&
+      tid !== 'burma' &&
+      tid !== 'calcutta' &&
+      tid !== 'manchuria' &&
+      tid !== 'korea' &&
+      tid !== 'vladivostok' &&
+      tid !== 'siam';
     const fleetFuelFactor = isNavalTheater ? oilEff : 0.72 + 0.28 * oilEff;
 
     const effAxis = t.axisPower * supplyMod * fleetFuelFactor * axisPhaseBoost * (1 + yamamotoBonus - interservicePenalty);

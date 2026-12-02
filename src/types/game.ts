@@ -4,13 +4,16 @@ export type TurnHalf = '上旬' | '下旬';
 
 export type TheaterId =
   | 'homeland'
+  | 'korea'
   | 'manchuria'
+  | 'vladivostok'
   | 'china'
   | 'taiwan'
   | 'hongkong'
   | 'indochina'
   | 'siam'
   | 'burma'
+  | 'calcutta'
   | 'malaya'
   | 'dei'
   | 'philippines'
