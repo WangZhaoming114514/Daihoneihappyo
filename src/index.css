@@ -1,0 +1,132 @@
+@import "tailwindcss";
+
+:root {
+  --bg-parchment: #efe5ca;
+  --bg-paper: #f7f0dc;
+  --bg-paper-aged: #e5d8b4;
+  --ink-primary: #221d18;
+  --ink-secondary: #564c40;
+  --ink-muted: #7b6f5f;
+  --border-ink: rgba(34, 29, 24, 0.24);
+  --border-ink-strong: rgba(34, 29, 24, 0.55);
+  --seal-crimson: #ad261f;
+  --army-khaki: #4d5c37;
+  --navy-indigo: #1e3a52;
+  --amber-warn: #a15c13;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-parchment);
+  color: var(--ink-primary);
+  font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-serif-archive {
+  font-family: "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
+}
+
+.font-mono-tabular {
+  font-family: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle aged Japanese paper grain overlay without external URLs */
+.paper-texture {
+  background-color: var(--bg-parchment);
+  background-image:
+    radial-gradient(rgba(82, 62, 34, 0.045) 1px, transparent 0),
+    radial-gradient(rgba(82, 62, 34, 0.035) 1px, transparent 0),
+    linear-gradient(180deg, rgba(255, 251, 240, 0.45) 0%, rgba(214, 196, 154, 0.28) 100%);
+  background-size: 24px 24px, 13px 13px, 100% 100%;
+  background-position: 0 0, 6px 8px, 0 0;
+}
+
+.paper-sheet {
+  background-color: var(--bg-paper);
+  background-image: linear-gradient(180deg, rgba(255, 253, 246, 0.5) 0%, rgba(235, 222, 188, 0.3) 100%);
+  box-shadow: 0 1px 0 rgba(34, 29, 24, 0.12), inset 0 0 24px rgba(138, 112, 68, 0.08);
+}
+
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Crisp pixel-style archival double border */
+.archival-frame {
+  border: 2px solid var(--ink-primary);
+  box-shadow: 2px 2px 0 rgba(34, 29, 24, 0.18);
+}
+
+.archival-rule {
+  border-color: var(--border-ink);
+}
+
+/* Custom vintage range slider for falsification multipliers */
+input[type="range"].archival-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  background: #d8caa7;
+  border: 1px solid #4d4336;
+  outline: none;
+}
+
+input[type="range"].archival-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 20px;
+  background: #ad261f;
+  border: 2px solid #221d18;
+  cursor: pointer;
+}
+
+input[type="range"].archival-slider::-moz-range-thumb {
+  width: 16px;
+  height: 20px;
+  background: #ad261f;
+  border: 2px solid #221d18;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+/* Custom scrollbar for archival sheets */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #e5d8b4;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #9a8b72;
+  border: 1px solid #564c40;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #6d604d;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
