@@ -71,7 +71,7 @@ export const EndgameSummaryModal: React.FC<EndgameSummaryModalProps> = ({ gameSt
           className="w-full py-3 px-5 bg-[#AD261F] hover:bg-[#8E1E18] text-[#F7F0DC] font-serif-archive font-bold text-sm border-2 border-[#221D18] flex items-center justify-center gap-2 transition-colors cursor-pointer"
         >
           <RotateCcw className="w-4 h-4" />
-          <span>重开新档（回到1941年12月上旬）</span>
+          <span>重开新档（返回开局年份选择）</span>
         </button>
       </div>
     </div>

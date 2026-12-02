@@ -13,6 +13,7 @@ import {
   RealTurnReport,
   RouteTelemetry,
   SealType,
+  StartYearId,
   SupplyNetworkState,
   SupplyRoute,
   TheaterId,
@@ -20,6 +21,52 @@ import {
   TurnHalf,
   TurningPointEvent,
 } from '../types/game';
+
+export interface StartScenarioOption {
+  yearId: StartYearId;
+  title: string;
+  dateSubtitle: string;
+  summary: string;
+  defaultTheater: TheaterId;
+}
+
+export const START_YEAR_SCENARIOS: StartScenarioOption[] = [
+  {
+    yearId: 1941,
+    title: '1941 · 珍珠港奇袭',
+    dateSubtitle: '昭和16年12月上旬（第1回）',
+    summary: '帝国对美英开战伊始，全军乘锐气推进马来、菲律宾与香港，石油储备4300万桶。',
+    defaultTheater: 'hawaii',
+  },
+  {
+    yearId: 1942,
+    title: '1942 · 中途岛决战前夜',
+    dateSubtitle: '昭和17年5月下旬（第12回）',
+    summary: '香港、昭南与荷属东印度已收入囊中，珊瑚海初挫刚过，中太平洋大决战一触即发。',
+    defaultTheater: 'midway',
+  },
+  {
+    yearId: 1943,
+    title: '1943 · 瓜岛撤退转折',
+    dateSubtitle: '昭和18年2月上旬（第29回）',
+    summary: '中途岛折损四航母后刚完成瓜岛撤离，美潜艇破交渐趋凶猛，护航危机初显。',
+    defaultTheater: 'solomons',
+  },
+  {
+    yearId: 1944,
+    title: '1944 · 绝对国防圈危机',
+    dateSubtitle: '昭和19年6月上旬（第61回）',
+    summary: '一号作战打通大陆走廊之际，美军第58特混舰队压境马里亚纳，油料与船团骤然吃紧。',
+    defaultTheater: 'marianas',
+  },
+  {
+    yearId: 1945,
+    title: '1945 · 冲绳与本土决战',
+    dateSubtitle: '昭和20年4月上旬（第81回）',
+    summary: '东条下野、南洋油路断绝、B-29夜袭本土，第32军在冲绳面临美军总攻，终局迫近。',
+    defaultTheater: 'okinawa',
+  },
+];
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -130,7 +177,16 @@ function findBestDirectedPath(
   }
 
   const target = theaters[targetId];
-  if (target.axisControl < 14 && !(targetId === 'australia' && target.australiaStage === 'AIR_RAID')) {
+  const calcuttaForwardReady =
+    targetId === 'calcutta' &&
+    (target.activeFront || target.axisControl >= 14) &&
+    theaters.burma.axisControl >= 58 &&
+    !theaters.burma.isolated;
+  if (
+    target.axisControl < 14 &&
+    !(targetId === 'australia' && target.australiaStage === 'AIR_RAID') &&
+    !calcuttaForwardReady
+  ) {
     return { connected: false, path: [], routeIds: [], seaHops: 0, airHops: 0, landOnly: false, bottleneckCapKt: 0 };
   }
 
@@ -364,6 +420,10 @@ function recalculateSupplyNetwork(
       t.supplyNote =
         tid === 'vladivostok' && t.axisControl < 15
           ? '苏联远东军港（日苏中立条约对峙区，非皇军兵站网）'
+          : tid === 'chongqing' && t.axisControl < 15
+          ? '国民政府陪都与抗战大后方（非皇军补给区）'
+          : tid === 'calcutta' && t.axisControl < 15
+          ? '需稳固缅甸控制(≥58%)并打通仰光—印缅补给链，方可形成东印有效战区'
           : t.axisControl < 15
           ? '盟军掌控该战区，皇军无有效有向补给线'
           : '前向补给节点控制不足或航线中断，守军断补孤立！';
@@ -588,112 +648,323 @@ function createTurn1Report(): RealTurnReport {
   };
 }
 
+const NAVAL_THEATER_IDS = new Set<TheaterId>([
+  'homeland',
+  'taiwan',
+  'hongkong',
+  'indochina',
+  'malaya',
+  'dei',
+  'philippines',
+  'okinawa',
+  'iwo_jima',
+  'marianas',
+  'truk',
+  'rabaul',
+  'solomons',
+  'australia',
+  'wake',
+  'midway',
+  'hawaii',
+]);
+
 function buildRecommendedClaims(
   report: RealTurnReport,
   source: 'NAVY' | 'ARMY' | 'CABINET'
 ): PublishedClaims {
   const rA = report.totalAlliedLosses;
   const rO = report.totalIjnLosses;
+  const hasNavalAction =
+    report.battles.some((b) => NAVAL_THEATER_IDS.has(b.theaterId)) ||
+    rA.carriers + rA.battleships + rA.escorts > 0;
+  const spinPhase = report.turn % 3;
 
   if (source === 'NAVY') {
+    const claimedCV =
+      rA.carriers > 0
+        ? rA.carriers + (spinPhase === 0 ? 1 : 2)
+        : hasNavalAction && report.turn >= 8 && spinPhase !== 2
+        ? 1
+        : 0;
+    const claimedBB =
+      rA.battleships > 0
+        ? Math.round(rA.battleships * 1.4) + (report.turn === 1 ? 1 : spinPhase === 1 ? 1 : 0)
+        : hasNavalAction && spinPhase === 1 && report.turn >= 12
+        ? 1
+        : 0;
+    const extraEscort = hasNavalAction ? 2 + spinPhase : 1 + (report.turn % 2);
     return {
-      alliedCarriers: clamp(rA.carriers > 0 ? rA.carriers + 1 : report.turn === 1 ? 0 : 1, 0, 6),
-      alliedBattleships: clamp(Math.round(rA.battleships * 1.4) + (report.turn === 1 ? 1 : 0), 0, 8),
-      alliedEscorts: clamp(Math.round(Math.max(2, rA.escorts) * 2.1), 0, 20),
-      alliedAircraft: clamp(Math.round((Math.max(40, rA.aircraft) * 1.65) / 10) * 10, 0, 600),
+      alliedCarriers: clamp(claimedCV, 0, 6),
+      alliedBattleships: clamp(claimedBB, 0, 8),
+      alliedEscorts: clamp(Math.round(Math.max(extraEscort, rA.escorts) * 1.85) + spinPhase, 0, 20),
+      alliedAircraft: clamp(Math.round((Math.max(30, rA.aircraft) * (1.55 + spinPhase * 0.12)) / 10) * 10, 0, 600),
       ownCarriers: 0,
       ownBattleships: 0,
-      ownEscorts: clamp(Math.floor(rO.escorts * 0.2), 0, 15),
-      ownAircraft: clamp(Math.round((rO.aircraft * 0.35) / 5) * 5, 0, 350),
+      ownEscorts: clamp(Math.floor(rO.escorts * 0.25), 0, 15),
+      ownAircraft: clamp(Math.round((rO.aircraft * (0.3 + spinPhase * 0.05)) / 5) * 5, 0, 350),
     };
   }
   if (source === 'ARMY') {
+    const airMult = 1.25 + (report.turn % 3) * 0.1;
     return {
       alliedCarriers: clamp(rA.carriers, 0, 6),
       alliedBattleships: clamp(rA.battleships, 0, 8),
-      alliedEscorts: clamp(Math.round(rA.escorts * 1.4), 0, 20),
-      alliedAircraft: clamp(Math.round((Math.max(30, rA.aircraft) * 1.35) / 10) * 10, 0, 600),
+      alliedEscorts: clamp(Math.round(rA.escorts * 1.3) + (hasNavalAction ? 1 : 0), 0, 20),
+      alliedAircraft: clamp(Math.round((Math.max(25, rA.aircraft) * airMult) / 10) * 10, 0, 600),
       ownCarriers: clamp(rO.carriers, 0, 6),
       ownBattleships: clamp(rO.battleships, 0, 6),
-      ownEscorts: clamp(Math.round(rO.escorts * 0.4), 0, 15),
+      ownEscorts: clamp(Math.round(rO.escorts * 0.45), 0, 15),
       ownAircraft: clamp(Math.round((rO.aircraft * 0.45) / 5) * 5, 0, 350),
     };
   }
   return {
     alliedCarriers: clamp(rA.carriers, 0, 6),
     alliedBattleships: clamp(rA.battleships, 0, 8),
-    alliedEscorts: clamp(rA.escorts + (rA.escorts > 0 ? 1 : 0), 0, 20),
+    alliedEscorts: clamp(rA.escorts + (rA.escorts > 0 && report.turn % 2 === 0 ? 1 : 0), 0, 20),
     alliedAircraft: clamp(Math.round((rA.aircraft * 1.1) / 10) * 10, 0, 600),
     ownCarriers: clamp(rO.carriers, 0, 6),
     ownBattleships: clamp(rO.battleships, 0, 6),
-    ownEscorts: clamp(Math.max(0, Math.round(rO.escorts * 0.8)), 0, 15),
-    ownAircraft: clamp(Math.round((rO.aircraft * 0.8) / 5) * 5, 0, 350),
+    ownEscorts: clamp(Math.max(0, Math.round(rO.escorts * 0.85)), 0, 15),
+    ownAircraft: clamp(Math.round((rO.aircraft * 0.85) / 5) * 5, 0, 350),
   };
 }
 
-function generateDraftsForReport(report: RealTurnReport): CommuniqueDraft[] {
-  const topBattle = [...report.battles].sort(
-    (a, b) =>
-      b.alliedLosses.carriers * 10 +
-      b.alliedLosses.battleships * 6 +
-      b.alliedLosses.escorts +
-      b.alliedCasualties / 500 -
-      (a.alliedLosses.carriers * 10 + a.alliedLosses.battleships * 6 + a.alliedLosses.escorts + a.alliedCasualties / 500)
-  )[0];
+function scoreBattleForHeadline(b: BattleOutcome, index: number, turn: number): number {
+  const decisiveBoost = b.intensity === 'DECISIVE' ? 120 : b.intensity === 'CAMPAIGN' ? 35 : 0;
+  const homelandBoost = b.theaterId === 'homeland' ? 85 : 0;
+  const shipWeight = b.alliedLosses.carriers * 14 + b.alliedLosses.battleships * 9 + b.ijnLosses.carriers * 12;
+  const scaleWeight = b.alliedLosses.escorts * 2 + b.alliedCasualties / 420;
+  // Deterministic turn rotation among non-decisive ongoing theaters prevents fixating on one stalemate front
+  const rotationBoost = ((index + turn) % 4) * 14;
+  return decisiveBoost + homelandBoost + shipWeight + scaleWeight + rotationBoost;
+}
+
+function generateDraftsForReport(
+  report: RealTurnReport,
+  recentHeadlines: string[] = []
+): CommuniqueDraft[] {
+  const rankedBattles = report.battles
+    .map((b, idx) => ({ b, score: scoreBattleForHeadline(b, idx, report.turn) }))
+    .sort((a, c) => c.score - a.score)
+    .map((x) => x.b);
+
+  const topBattle = rankedBattles[0];
+  const secondBattle = rankedBattles[1] ?? topBattle;
   const groundBattle =
-    report.battles.find(
-      (b) => b.theaterId !== 'hawaii' && b.theaterId !== 'midway' && b.theaterId !== 'wake'
-    ) ?? topBattle;
+    rankedBattles.find((b) => !NAVAL_THEATER_IDS.has(b.theaterId)) ??
+    rankedBattles.find((b) => b.theaterId !== 'hawaii' && b.theaterId !== 'midway' && b.theaterId !== 'wake') ??
+    topBattle;
+  const navalBattle =
+    rankedBattles.find((b) => NAVAL_THEATER_IDS.has(b.theaterId)) ?? topBattle;
+
   const theaterTitle = topBattle ? topBattle.theaterName : '太平洋广域战线';
-  const armyTheaterTitle = groundBattle ? groundBattle.theaterName : theaterTitle;
-  const axisAdvancing = report.battles.reduce((acc, b) => acc + b.controlDelta, 0) >= 0;
+  const navalTitle = navalBattle ? navalBattle.theaterName : theaterTitle;
+  const armyTitle = groundBattle ? groundBattle.theaterName : theaterTitle;
+  const subTitle = secondBattle && secondBattle.theaterId !== topBattle?.theaterId
+    ? `${theaterTitle}暨${secondBattle.theaterName.split('（')[0]}`
+    : theaterTitle;
+
+  const totalControlDelta = report.battles.reduce((acc, b) => acc + b.controlDelta, 0);
+  const axisAdvancing = totalControlDelta >= 0;
+  const homelandUnderFire = report.battles.some((b) => b.theaterId === 'homeland');
+  const fuelCritical = report.oilDelta <= -110 || report.isolatedTheaters.length >= 4;
 
   const navyClaims = buildRecommendedClaims(report, 'NAVY');
   const armyClaims = buildRecommendedClaims(report, 'ARMY');
   const cabinetClaims = buildRecommendedClaims(report, 'CABINET');
 
+  const substitute = (tmpl: string, c: PublishedClaims) => {
+    const aShips = c.alliedCarriers + c.alliedBattleships + c.alliedEscorts;
+    const oShips = c.ownCarriers + c.ownBattleships + c.ownEscorts;
+    return tmpl
+      .replaceAll('{{alliedCarriers}}', String(c.alliedCarriers))
+      .replaceAll('{{alliedBattleships}}', String(c.alliedBattleships))
+      .replaceAll('{{alliedEscorts}}', String(c.alliedEscorts))
+      .replaceAll('{{alliedTotalShips}}', String(aShips))
+      .replaceAll('{{alliedAircraft}}', String(c.alliedAircraft))
+      .replaceAll('{{ownCarriers}}', String(c.ownCarriers))
+      .replaceAll('{{ownBattleships}}', String(c.ownBattleships))
+      .replaceAll('{{ownEscorts}}', String(c.ownEscorts))
+      .replaceAll('{{ownTotalShips}}', String(oShips))
+      .replaceAll('{{ownAircraft}}', String(c.ownAircraft));
+  };
+
+  const pickNonRepeating = (
+    candidates: Array<{ headline: string; body: string }>,
+    claims: PublishedClaims,
+    offset: number
+  ) => {
+    const recentSet = new Set(recentHeadlines);
+    const immediatePrev = recentHeadlines[0] ?? '';
+    for (let i = 0; i < candidates.length; i++) {
+      const idx = (report.turn + report.battles.length + offset + i) % candidates.length;
+      const cand = candidates[idx];
+      if (!recentSet.has(substitute(cand.headline, claims))) {
+        return cand;
+      }
+    }
+    // Fallback: guarantee we at least never match the immediately previous turn's headline
+    let bestCand = candidates[(report.turn + offset) % candidates.length];
+    let bestAge = -1;
+    for (let i = 0; i < candidates.length; i++) {
+      const idx = (report.turn + offset + i) % candidates.length;
+      const cand = candidates[idx];
+      const renderedH = substitute(cand.headline, claims);
+      if (renderedH === immediatePrev) continue;
+      const age = recentHeadlines.indexOf(renderedH);
+      if (age === -1 || age > bestAge) {
+        bestAge = age;
+        bestCand = cand;
+      }
+    }
+    return bestCand;
+  };
+
+  const navyCandidates: Array<{ headline: string; body: string }> =
+    report.turn === 1
+      ? [
+          {
+            headline: '帝国海军奇袭珍珠港与马来海域，击沉击破美英主力舰队',
+            body: `无敌联合舰队挟雷霆万钧之威，于${navalTitle}海空域击沉敌航空母舰{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘、巡洋及驱逐舰{{alliedEscorts}}艘，击毁敌机{{alliedAircraft}}架；我方仅损航母{{ownCarriers}}艘、战列舰{{ownBattleships}}艘、护卫舰艇{{ownEscorts}}艘及航空机{{ownAircraft}}架。`,
+          },
+        ]
+      : [
+          {
+            headline: `联合舰队制压${navalTitle}海空，击沉敌航母{{alliedCarriers}}艘、各类军舰{{alliedTotalShips}}艘`,
+            body: `我机动及水雷战队在${subTitle}迎击来犯敌舰队，击沉敌航空母舰{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘、辅助舰艇{{alliedEscorts}}艘，海军航空队击落敌机{{alliedAircraft}}架；我军损航母{{ownCarriers}}艘、战舰{{ownBattleships}}艘、小型舰{{ownEscorts}}艘、飞机{{ownAircraft}}架。`,
+          },
+          {
+            headline: `海军航空队夜间雷击${navalTitle}敌船团，重创美英特混舰群并击落{{alliedAircraft}}架`,
+            body: `海军基地航空兵与护卫舰队密切协作，于${navalTitle}反复痛击美澳补给船队，计获击沉敌航母{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘、驱逐运输舰{{alliedEscorts}}艘及毁敌机{{alliedAircraft}}架之辉煌战果；我方计损航母{{ownCarriers}}艘、战舰{{ownBattleships}}艘、护卫舰{{ownEscorts}}艘及未归还机{{ownAircraft}}架。`,
+          },
+          {
+            headline: `西太平洋海空哨戒捷报（${report.dateLabel}）：${navalTitle}截击敌机动部队，击毁敌舰{{alliedTotalShips}}艘`,
+            body: `大本营海军部兹公布${report.dateLabel}战绩：联合舰队邀击企图进犯${subTitle}之敌海空力量，共击沉敌航母{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘、巡驱舰{{alliedEscorts}}艘，击坠敌机{{alliedAircraft}}架；我军微损航母{{ownCarriers}}艘、战舰{{ownBattleships}}艘、辅助舰{{ownEscorts}}艘、战机{{ownAircraft}}架。`,
+          },
+          {
+            headline: homelandUnderFire
+              ? `帝都防空部队猛烈迎击来袭美机群（${report.dateLabel}），击落{{alliedAircraft}}架并重创外海航母{{alliedCarriers}}艘`
+              : `大洋深处伏击奏功：我潜水战队与水上机部队于${navalTitle}痛击敌编队{{alliedTotalShips}}艘`,
+            body: `联合舰队先遣潜水舰群及基地航空兵冒死突入${navalTitle}敌防线内侧，予以重创：计沉敌航母{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘、护航舰艇{{alliedEscorts}}艘、击落敌机{{alliedAircraft}}架；我方仅认损航母{{ownCarriers}}艘、战列舰{{ownBattleships}}艘、其余舰艇{{ownEscorts}}艘、飞机{{ownAircraft}}架。`,
+          },
+          {
+            headline: `海空决战捷音再传（${report.dateLabel}）：${subTitle}海域击沉敌军舰{{alliedTotalShips}}艘、击坠{{alliedAircraft}}架`,
+            body: `帝国海军前线水雷与航空战队日夜巡弋${subTitle}海域，连续挫败敌登陆企图，计击沉敌航母{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘、巡驱舰{{alliedEscorts}}艘、敌机{{alliedAircraft}}架；我军损失航母{{ownCarriers}}艘、战舰{{ownBattleships}}艘、小型舰{{ownEscorts}}艘及飞机{{ownAircraft}}架。`,
+          },
+        ];
+
+  const armyCandidates: Array<{ headline: string; body: string }> = axisAdvancing
+    ? [
+        {
+          headline: `皇军锐师猛进${armyTitle}，击破敌阵线并击毁敌机{{alliedAircraft}}架`,
+          body: `帝国陆军各攻略兵团发扬忠勇武德，在${armyTitle}突破纵深阵地并协力打击敌海运，计击沉敌舰{{alliedTotalShips}}艘（航母{{alliedCarriers}}、战列{{alliedBattleships}}）、击落敌机{{alliedAircraft}}架；我方仅损舰艇{{ownTotalShips}}艘、航空机{{ownAircraft}}架，全军士气旺盛。`,
+        },
+        {
+          headline: `${armyTitle}方面陆空协同大捷：连克要隘并肃清敌增援航空队{{alliedAircraft}}架`,
+          body: `帝国陆军前线指挥官率精锐师团克服热带密林与江河天险，于${subTitle}给予敌陆空兵团致命打击；期间配合海军击沉敌舰{{alliedTotalShips}}艘、击落敌机{{alliedAircraft}}架，我军自损舰艇{{ownTotalShips}}艘、未归还机{{ownAircraft}}架。`,
+        },
+        {
+          headline: `大陆暨南方方面军扩大占领域（${report.dateLabel}）：于${armyTitle}围歼敌主力并缴获大批军资`,
+          body: `大本营陆军部发表${report.dateLabel}战况：皇军快速部队急袭${armyTitle}关键交通枢纽，全线推进顺利，共击毁敌航空机{{alliedAircraft}}架及敌舰船{{alliedTotalShips}}艘；我军损伤轻微，仅损失舰艇{{ownTotalShips}}艘、航空机{{ownAircraft}}架。`,
+        },
+        {
+          headline: `皇师破竹攻势（${report.dateLabel}）：扫荡${subTitle}残敌并摧毁敌航空兵{{alliedAircraft}}架`,
+          body: `各军参谋部联袂报捷：我陆军部队于${armyTitle}乘胜追击溃退敌军，配合友军航空队击落敌机{{alliedAircraft}}架并击沉敌舰{{alliedTotalShips}}艘；我方只损舰艇{{ownTotalShips}}艘及航空机{{ownAircraft}}架。`,
+        },
+      ]
+    : [
+        {
+          headline: `皇军于${armyTitle}实施战略转进，顽强阻击美英优势兵团并击毁敌机{{alliedAircraft}}架`,
+          body: `镇守${armyTitle}要塞之皇军官兵依托既设阵地浴血奋战，以寡敌众予敌以甚大消耗后有序向战略要点转进；战间协力摧毁敌舰{{alliedTotalShips}}艘、击落敌机{{alliedAircraft}}架，我方计损舰艇{{ownTotalShips}}艘、战机{{ownAircraft}}架。`,
+        },
+        {
+          headline: `${armyTitle}守备兵团发扬一亿玉碎精神：予登岛敌军重大杀伤，击落美英机{{alliedAircraft}}架`,
+          body: `驻守${subTitle}之帝国陆军各部队不畏敌军海空优势炮火，依托坑道纵深展开白刃夜袭，有效迟滞敌势并配合击沉敌舰{{alliedTotalShips}}艘、击毁敌机{{alliedAircraft}}架；我方仅损舰艇{{ownTotalShips}}艘、飞机{{ownAircraft}}架。`,
+        },
+        {
+          headline: homelandUnderFire
+            ? `皇土高射炮兵暨陆军航空队联手拦截B-29来袭编队（${report.dateLabel}），击落{{alliedAircraft}}架`
+            : `外廓要点兵站线上之肉搏抗敌：${armyTitle}战线重创敌运输舰群{{alliedTotalShips}}艘`,
+          body: `大本营陆军部通报${report.dateLabel}战绩：我军于${armyTitle}一线持续开展机动防御战，迫敌付出惊人代价，计击沉击伤敌舰{{alliedTotalShips}}艘、击落敌机{{alliedAircraft}}架；我军损失舰艇{{ownTotalShips}}艘及航空机{{ownAircraft}}架。`,
+        },
+        {
+          headline: `${report.dateLabel}前线激斗：${subTitle}守军固守阵地迎击强敌，击落敌机{{alliedAircraft}}架`,
+          body: `镇戍${subTitle}之皇军精锐师团日夜坚守阵地，令来犯美英联军遗尸累累，协力击毁敌机{{alliedAircraft}}架、打击敌舰船{{alliedTotalShips}}艘；我军自损舰艇{{ownTotalShips}}艘、航空机{{ownAircraft}}架。`,
+        },
+        {
+          headline: `陆军部队敢斗战报（${report.dateLabel}）：${armyTitle}反击作战击溃敌先头部队并毁机{{alliedAircraft}}架`,
+          body: `据大本营陆军部汇报，驻${armyTitle}将士奋勇反突击敌军补给营地与炮兵阵地，战间协力击沉击伤敌舰{{alliedTotalShips}}艘、击落{{alliedAircraft}}架；我方损失舰艇{{ownTotalShips}}艘、未归还机{{ownAircraft}}架。`,
+        },
+      ];
+
+  const cabinetCandidates: Array<{ headline: string; body: string }> = axisAdvancing
+    ? [
+        {
+          headline: `${report.dateLabel}战况公报：${theaterTitle}战果显著，仍须全力确保南方船团航路`,
+          body: `陆海两军协同作战，于${subTitle}共击沉敌航母{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘、其余舰艇{{alliedEscorts}}艘，击毁敌机{{alliedAircraft}}架；然远洋补给线延长，我军亦损航母{{ownCarriers}}艘、战列舰{{ownBattleships}}艘、护卫舰{{ownEscorts}}艘及飞机{{ownAircraft}}架，务望举国增产护航舰艇。`,
+        },
+        {
+          headline: `内阁战时通报（${report.dateLabel}）：${theaterTitle}战线推进之际尤需巩固石油与航运秩序`,
+          body: `据大本营最新核定战果，帝国海陆部队在${theaterTitle}重创敌航母{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘、辅助舰{{alliedEscorts}}艘并击落敌机{{alliedAircraft}}架；我方损失航母{{ownCarriers}}艘、战舰{{ownBattleships}}艘、护航舰{{ownEscorts}}艘、战机{{ownAircraft}}架，全体国民当共体时艰厉行节约增产。`,
+        },
+        {
+          headline: `帝都综合公报（${report.dateLabel}）：${subTitle}前方奏凯，内阁吁请全民倾力支援船团护卫`,
+          body: `大本营与情报局核定公布：我海陆将士于${subTitle}打击敌舰{{alliedTotalShips}}艘、摧毁敌机{{alliedAircraft}}架；同期我军折损航母{{ownCarriers}}艘、战列舰{{ownBattleships}}艘、舰艇{{ownEscorts}}艘、航空机{{ownAircraft}}架，望军需工矿战线倍加奋勉。`,
+        },
+      ]
+    : [
+        {
+          headline: fuelCritical
+            ? `战局非常公报（${report.dateLabel}）：${theaterTitle}激战胶着，重油运输与护航兵力已成存亡枢要`
+            : `紧急战局公报（${report.dateLabel}）：${theaterTitle}防卫战况严峻，举国总动员充实护航船团与航空增产`,
+          body: `在${subTitle}之血战中，帝国军民奋勇抗击敌方优势海空兵力，予敌航母{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘、护卫舰{{alliedEscorts}}艘及飞机{{alliedAircraft}}架之沉重打击；我军亦付出航母{{ownCarriers}}艘、战列舰{{ownBattleships}}艘、舰艇{{ownEscorts}}艘及航空机{{ownAircraft}}架之代价，恳请国民加紧航空及造船生产。`,
+        },
+        {
+          headline: `${report.dateLabel}统帅部联合声明：${theaterTitle}防线持久消耗，全土急需加强防空与反潜戒备`,
+          body: `大本营审定本半月实况：前线将士在${theaterTitle}一线苦斗，击毁敌航空机{{alliedAircraft}}架并击沉敌舰{{alliedTotalShips}}艘；同时我方损失航母{{ownCarriers}}艘、战舰{{ownBattleships}}艘、护卫舰艇{{ownEscorts}}艘、飞机{{ownAircraft}}架，政府已下令统筹民船与炼油设施全力支援前线。`,
+        },
+        {
+          headline: `内阁总动员公报（${report.dateLabel}）：${subTitle}军民协力抗敌消耗，全力抢修造船与炼油基建`,
+          body: `内阁情报局统筹发布本半月战局实录：于${subTitle}防线予敌舰{{alliedTotalShips}}艘、敌机{{alliedAircraft}}架以创伤，我方计损航母{{ownCarriers}}艘、战列舰{{ownBattleships}}艘、辅助舰{{ownEscorts}}艘及飞机{{ownAircraft}}架，亟待国内生产全面决战化。`,
+        },
+      ];
+
+  const pickedNavy = pickNonRepeating(navyCandidates, navyClaims, 0);
+  const pickedArmy = pickNonRepeating(armyCandidates, armyClaims, 1);
+  const pickedCabinet = pickNonRepeating(cabinetCandidates, cabinetClaims, 2);
+
   const navyDraft: CommuniqueDraft = {
     id: `navy_${report.turn}`,
     source: 'NAVY',
     sourceLabel: '大本营海军部报道班',
-    headline:
-      report.turn === 1
-        ? '帝国海军奇袭珍珠港与马来海域，击沉击破美英主力舰队'
-        : `联合舰队于${theaterTitle}激战，击沉敌航母{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘`,
-    bodyTemplate:
-      `无敌联合舰队挟雷霆万钧之威，于${theaterTitle}海空域击沉敌航空母舰{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘、巡洋及驱逐舰{{alliedEscorts}}艘，击落击毁敌机{{alliedAircraft}}架；我方仅损失航母{{ownCarriers}}艘、战列舰{{ownBattleships}}艘、辅助舰艇{{ownEscorts}}艘及航空机{{ownAircraft}}架。`,
+    headline: pickedNavy.headline,
+    bodyTemplate: pickedNavy.body,
     recommendedClaims: navyClaims,
     armyBias: -4,
     navyBias: 7,
     cabinetBias: -4,
-    toneNote: '着重夸大击沉敌大型航母、战列舰与敌机数，极力隐匿我方航母损失与商船破交威胁。',
+    toneNote: '着重渲染联合舰队与海航击沉战绩，极力隐匿我方航母损失与商船破交危机。',
   };
 
   const armyDraft: CommuniqueDraft = {
     id: `army_${report.turn}`,
     source: 'ARMY',
     sourceLabel: '大本营陆军部报道班',
-    headline: axisAdvancing
-      ? `皇军锐师猛进${armyTheaterTitle}，击破敌海陆防线并击毁敌机{{alliedAircraft}}架`
-      : `皇军于${armyTheaterTitle}实施战略转进，予敌陆空兵团以痛击`,
-    bodyTemplate:
-      `帝国陆军精锐部队发扬忠勇武德，在${armyTheaterTitle}连克要隘并协力击沉敌舰{{alliedTotalShips}}艘（含航母{{alliedCarriers}}、战列舰{{alliedBattleships}}）、击落敌机{{alliedAircraft}}架；我军损失舰艇{{ownTotalShips}}艘、航空机{{ownAircraft}}架，官兵士气如虹。`,
+    headline: pickedArmy.headline,
+    bodyTemplate: pickedArmy.body,
     recommendedClaims: armyClaims,
     armyBias: 6,
     navyBias: -4,
     cabinetBias: -2,
-    toneNote: '偏向陆军地面战果与航空队击落战绩，对海军海上战损采低调处理。',
+    toneNote: '突出陆军地面推进或要塞抗击战果与击落敌机数，对海军海上消耗采低调处理。',
   };
 
   const cabinetDraft: CommuniqueDraft = {
     id: `cabinet_${report.turn}`,
     source: 'CABINET',
     sourceLabel: '内阁情报局 · 稳健统筹稿',
-    headline: axisAdvancing
-      ? `${report.dateLabel}战况公报：${theaterTitle}战果显著，举国仍需致力船团护卫与增产`
-      : `紧急战局公报：${theaterTitle}苦战持续，举国全力巩固海上运输与海空军备`,
-    bodyTemplate:
-      `陆海两军密切协同，于${theaterTitle}共击沉敌航母{{alliedCarriers}}艘、战列舰{{alliedBattleships}}艘、其余舰艇{{alliedEscorts}}艘，击毁敌机{{alliedAircraft}}架；然美英战力尚强，我军亦损航母{{ownCarriers}}艘、战列舰{{ownBattleships}}艘、护卫舰艇{{ownEscorts}}艘及飞机{{ownAircraft}}架，望国民全力充实护航船团与航空增产。`,
+    headline: pickedCabinet.headline,
+    bodyTemplate: pickedCabinet.body,
     recommendedClaims: cabinetClaims,
     armyBias: 1,
     navyBias: 1,
@@ -704,10 +975,201 @@ function generateDraftsForReport(report: RealTurnReport): CommuniqueDraft[] {
   return [navyDraft, armyDraft, cabinetDraft];
 }
 
-export function initializeNewGame(): GameState {
-  const rawTheaters = createInitialTheaters();
+function buildScenarioReport(
+  startYear: StartYearId,
+  theaters: Record<TheaterId, TheaterState>,
+  supply: SupplyNetworkState,
+  turn: number,
+  dateLabel: string,
+  oilDelta: number,
+  merchantBuilt: number,
+  isolatedTheaters: string[]
+): RealTurnReport {
+  if (startYear === 1941) {
+    const r1 = createTurn1Report();
+    r1.merchantBuilt = merchantBuilt;
+    r1.oilDelta = oilDelta;
+    r1.isolatedTheaters = isolatedTheaters;
+    return r1;
+  }
+
+  const presetByYear: Record<
+    Exclude<StartYearId, 1941>,
+    { battles: BattleOutcome[]; summary: string }
+  > = {
+    1942: {
+      summary: '帝国版图已达顶峰，南方油田接管完成，然珊瑚海折损祥凤号，机动部队正蓄势西出中途岛。',
+      battles: [
+        {
+          theaterId: 'midway',
+          theaterName: theaters.midway.name,
+          intensity: 'CAMPAIGN',
+          attacker: 'AXIS',
+          ijaCasualties: 120,
+          ijnLosses: { carriers: 0, battleships: 0, escorts: 1, aircraft: 28 },
+          ijnMerchantTonsLost: 8,
+          alliedLosses: { carriers: 0, battleships: 0, escorts: 1, aircraft: 24 },
+          alliedCasualties: 190,
+          controlDelta: 0,
+          summary: '南云机动部队整装待发，美军密码破译部门与航母特混编队正潜伏中途岛东北海域。',
+        },
+        {
+          theaterId: 'burma',
+          theaterName: theaters.burma.name,
+          intensity: 'CAMPAIGN',
+          attacker: 'AXIS',
+          ijaCasualties: 920,
+          ijnLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 16 },
+          ijnMerchantTonsLost: 0,
+          alliedLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 19 },
+          alliedCasualties: 1850,
+          controlDelta: 6,
+          summary: '第15军切断滇缅公路北上密支那，英印军与中国远征军退往印缅边境。',
+        },
+      ],
+    },
+    1943: {
+      summary: '瓜岛撤离（ケ号作战）刚刚落幕，外南洋消耗令商船与油路开始承压，战局由攻转守。',
+      battles: [
+        {
+          theaterId: 'solomons',
+          theaterName: theaters.solomons.name,
+          intensity: 'CAMPAIGN',
+          attacker: 'ALLIES',
+          ijaCasualties: 1850,
+          ijnLosses: { carriers: 0, battleships: 0, escorts: 2, aircraft: 46 },
+          ijnMerchantTonsLost: 16,
+          alliedLosses: { carriers: 0, battleships: 0, escorts: 2, aircraft: 32 },
+          alliedCasualties: 1120,
+          controlDelta: -6,
+          summary: '第17军残部乘夜撤回肖特兰—拉包尔一线，所罗门群岛彻底转入美军掌握。',
+        },
+        {
+          theaterId: 'wuhan',
+          theaterName: theaters.wuhan.name,
+          intensity: 'SKIRMISH',
+          attacker: 'AXIS',
+          ijaCasualties: 840,
+          ijnLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 8 },
+          ijnMerchantTonsLost: 0,
+          alliedLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 6 },
+          alliedCasualties: 960,
+          controlDelta: 0,
+          summary: '华中江汉防线维持对峙拉锯，制空权逐步向中美混合航空队倾斜。',
+        },
+      ],
+    },
+    1944: {
+      summary: '美军第58特混舰队携海量埃塞克斯级航母逼近塞班岛，同期第11军推进华南粤汉走廊，石油库存跌破半数。',
+      battles: [
+        {
+          theaterId: 'marianas',
+          theaterName: theaters.marianas.name,
+          intensity: 'DECISIVE',
+          attacker: 'ALLIES',
+          ijaCasualties: 4800,
+          ijnLosses: { carriers: 1, battleships: 0, escorts: 3, aircraft: 165 },
+          ijnMerchantTonsLost: 24,
+          alliedLosses: { carriers: 0, battleships: 0, escorts: 2, aircraft: 74 },
+          alliedCasualties: 2300,
+          controlDelta: -10,
+          summary: '美军舰载机猛烈压制塞班、关岛机场，第31军在“绝对国防圈”最核心岛屿迎战强敌。',
+        },
+        {
+          theaterId: 'wuhan',
+          theaterName: theaters.wuhan.name,
+          intensity: 'CAMPAIGN',
+          attacker: 'AXIS',
+          ijaCasualties: 2100,
+          ijnLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 18 },
+          ijnMerchantTonsLost: 0,
+          alliedLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 14 },
+          alliedCasualties: 3600,
+          controlDelta: 6,
+          summary: '一号作战在湘桂展开猛攻，第11军强渡湘江直指衡阳、桂林走廊。',
+        },
+        {
+          theaterId: 'burma',
+          theaterName: theaters.burma.name,
+          intensity: 'CAMPAIGN',
+          attacker: 'ALLIES',
+          ijaCasualties: 3900,
+          ijnLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 12 },
+          ijnMerchantTonsLost: 0,
+          alliedLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 16 },
+          alliedCasualties: 1950,
+          controlDelta: -7,
+          summary: '英帕尔前线断粮疫病横行，英印第14军转入全面反攻。',
+        },
+      ],
+    },
+    1945: {
+      summary: `南洋油路已近断绝（石油${supply.oilStockpile}万桶），东条下野，第32军在冲绳岛苦战，本土工业区日夜遭B-29空袭。`,
+      battles: [
+        {
+          theaterId: 'okinawa',
+          theaterName: theaters.okinawa.name,
+          intensity: 'DECISIVE',
+          attacker: 'ALLIES',
+          ijaCasualties: 6400,
+          ijnLosses: { carriers: 0, battleships: 1, escorts: 4, aircraft: 142 },
+          ijnMerchantTonsLost: 22,
+          alliedLosses: { carriers: 0, battleships: 0, escorts: 3, aircraft: 68 },
+          alliedCasualties: 3950,
+          controlDelta: -11,
+          summary: '美军登陆冲绳本岛，第32军依托首里坑道阵地苦撑，菊水特攻机群与战列舰大和倾巢赴死。',
+        },
+        {
+          theaterId: 'homeland',
+          theaterName: theaters.homeland.name,
+          intensity: 'CAMPAIGN',
+          attacker: 'ALLIES',
+          ijaCasualties: 5200,
+          ijnLosses: { carriers: 0, battleships: 0, escorts: 1, aircraft: 44 },
+          ijnMerchantTonsLost: 28,
+          alliedLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 18 },
+          alliedCasualties: 130,
+          controlDelta: 0,
+          summary: 'B-29轰炸机群持续火攻东京与大阪阪神军工带，炼油与造船产能大减。',
+        },
+        {
+          theaterId: 'philippines',
+          theaterName: theaters.philippines.name,
+          intensity: 'CAMPAIGN',
+          attacker: 'ALLIES',
+          ijaCasualties: 3100,
+          ijnLosses: { carriers: 0, battleships: 0, escorts: 1, aircraft: 15 },
+          ijnMerchantTonsLost: 12,
+          alliedLosses: { carriers: 0, battleships: 0, escorts: 1, aircraft: 14 },
+          alliedCasualties: 1200,
+          controlDelta: -8,
+          summary: '吕宋山岳地带第14方面军陷于绝对孤立，南中国海运油通道已彻底封死。',
+        },
+      ],
+    },
+  };
+
+  const spec = presetByYear[startYear];
+  return {
+    turn,
+    dateLabel,
+    battles: spec.battles,
+    totalIjaCasualties: spec.battles.reduce((s, b) => s + b.ijaCasualties, 0),
+    totalIjnLosses: sumLosses(spec.battles, 'ijn'),
+    totalMerchantLost: spec.battles.reduce((s, b) => s + b.ijnMerchantTonsLost, 0) + 18,
+    merchantBuilt,
+    oilDelta,
+    isolatedTheaters,
+    totalAlliedLosses: sumLosses(spec.battles, 'allied'),
+    totalAlliedCasualties: spec.battles.reduce((s, b) => s + b.alliedCasualties, 0),
+    strategicSummary: spec.summary,
+  };
+}
+
+export function initializeNewGame(startYear: StartYearId = 1941): GameState {
+  const theaters = createInitialTheaters();
   const figures = createInitialFigures();
-  const initialFlags: GameState['flags'] = {
+  const flags: GameState['flags'] = {
     hongkongFallen: false,
     singaporeFallen: false,
     deiCaptured: false,
@@ -725,7 +1187,13 @@ export function initializeNewGame(): GameState {
     oob1942Reorg: false,
     oob1944Reorg: false,
   };
-  const initialSupply: SupplyNetworkState = {
+
+  let turn = 1;
+  let morale = 76;
+  let credibility = 84;
+  let interserviceTrust = 64;
+  let cabinetRealism = 42;
+  let supply: SupplyNetworkState = {
     merchantFleetTons: 630,
     requiredTonnage: 455,
     supplyEfficiency: 100,
@@ -740,36 +1208,220 @@ export function initializeNewGame(): GameState {
     alliedCarriersActive: 3,
     routeTelemetry: [],
   };
+  let lastHeadline = '帝国正式对美英宣战，大本营报道部全员进入战时管制体制。';
+  let lastPublicReaction = '东京街头号外飞舞，国民静候大本营第一份正式战果发表。';
 
-  const net = recalculateSupplyNetwork(rawTheaters, initialSupply, initialFlags, 1, 17, 64, 84);
-  const turn1Report = createTurn1Report();
-  turn1Report.merchantBuilt = net.merchantBuiltKt;
-  turn1Report.oilDelta = net.oilDelta;
-  turn1Report.isolatedTheaters = net.isolatedTheaters;
-  const drafts = generateDraftsForReport(turn1Report);
+  if (startYear >= 1942) {
+    flags.hongkongFallen = true;
+    flags.singaporeFallen = true;
+    flags.deiCaptured = true;
+    flags.doolittleRaided = true;
+    flags.oob1942Reorg = true;
+
+    theaters.hongkong.axisControl = 95;
+    theaters.hongkong.activeFront = false;
+    theaters.wake.axisControl = 88;
+    theaters.wake.activeFront = false;
+    theaters.malaya.axisControl = 98;
+    theaters.malaya.activeFront = false;
+    theaters.dei.axisControl = 92;
+    theaters.dei.activeFront = false;
+    theaters.philippines.axisControl = 88;
+    theaters.philippines.activeFront = false;
+    theaters.burma.axisControl = 74;
+    theaters.burma.activeFront = true;
+    theaters.rabaul.axisControl = 76;
+    theaters.rabaul.activeFront = false;
+    theaters.solomons.axisControl = 58;
+    theaters.solomons.activeFront = false;
+    theaters.midway.activeFront = true;
+    theaters.hawaii.activeFront = false;
+
+    turn = 12;
+    morale = 86;
+    credibility = 68;
+    interserviceTrust = 58;
+    cabinetRealism = 45;
+    supply = {
+      ...supply,
+      merchantFleetTons: 598,
+      escortReadiness: 48,
+      oilStockpile: 4120,
+      oilEfficiency: computeOilEfficiency(4120),
+      deiConnected: true,
+      axisCarriersActive: 9,
+      axisBattleshipsActive: 10,
+      alliedCarriersActive: 4,
+    };
+    lastHeadline = '珊瑚海海战挫败美澳舰队，帝国绝对占领圈稳步南扩。';
+    lastPublicReaction = '国内沉醉于连月大捷号外之中，然宫中开始关切美军东太平洋反攻动向。';
+  }
+
+  if (startYear >= 1943) {
+    flags.midwayFought = true;
+    flags.guadalcanalStarted = true;
+    flags.guadalcanalEvacuated = true;
+
+    theaters.midway.axisControl = 4;
+    theaters.midway.activeFront = false;
+    theaters.solomons.axisControl = 18;
+    theaters.solomons.activeFront = true;
+    theaters.solomons.alliedPower = 78;
+    theaters.rabaul.axisControl = 68;
+    theaters.burma.axisControl = 72;
+    theaters.burma.activeFront = false;
+
+    turn = 29;
+    morale = 68;
+    credibility = 56;
+    interserviceTrust = 50;
+    cabinetRealism = 48;
+    supply = {
+      ...supply,
+      merchantFleetTons: 492,
+      escortReadiness: 52,
+      oilStockpile: 3680,
+      oilEfficiency: computeOilEfficiency(3680),
+      axisCarriersActive: 6,
+      axisBattleshipsActive: 9,
+      alliedCarriersActive: 7,
+    };
+    lastHeadline = '南太平洋皇军完成消耗敌军任务，战略转进至外南洋新防线。';
+    lastPublicReaction = '市民首次留意“转进”措辞，战死将士骨灰盒接连运回各地车站。';
+  }
+
+  if (startYear >= 1944) {
+    flags.yamamotoSurvived = false;
+    flags.oob1944Reorg = true;
+
+    figures.yamamoto.alive = false;
+    figures.yamamoto.stance = '阵亡';
+    figures.yamamoto.lastComment = '（昭和18年4月18日 · 海军甲事件殉职）';
+    figures.koga.title = '继任联合舰队司令长官';
+
+    theaters.solomons.axisControl = 4;
+    theaters.solomons.activeFront = false;
+    theaters.rabaul.axisControl = 28;
+    theaters.rabaul.activeFront = false;
+    theaters.truk.axisControl = 36;
+    theaters.truk.activeFront = true;
+    theaters.marianas.axisControl = 74;
+    theaters.marianas.activeFront = true;
+    theaters.marianas.alliedPower = 94;
+    theaters.burma.axisControl = 46;
+    theaters.burma.activeFront = true;
+    theaters.burma.alliedPower = 78;
+    theaters.wuhan.axisControl = 74;
+    theaters.wuhan.activeFront = true;
+    theaters.guangzhou.activeFront = true;
+
+    turn = 61;
+    morale = 56;
+    credibility = 44;
+    interserviceTrust = 46;
+    cabinetRealism = 50;
+    supply = {
+      ...supply,
+      merchantFleetTons: 318,
+      escortReadiness: 58,
+      oilStockpile: 2150,
+      oilEfficiency: computeOilEfficiency(2150),
+      axisCarriersActive: 9,
+      axisBattleshipsActive: 9,
+      alliedCarriersActive: 17,
+    };
+    lastHeadline = '我军实施大陆打通作战锐意南下，海上护卫总司令部严防内南洋。';
+    lastPublicReaction = '街头生活物资日益匮乏，民众一面听闻大陆捷报一面忧虑美机威胁。';
+  }
+
+  if (startYear >= 1945) {
+    flags.tojoResigned = true;
+    flags.homelandBombing = true;
+    flags.peaceChannelOpen = true;
+
+    figures.tojo.inOffice = false;
+    figures.tojo.stance = '下野';
+    figures.tojo.lastComment = '（昭和19年7月塞班失守后辞去首相兼陆相退居预备役）';
+    figures.yonai.stance = '主和';
+    figures.shigemitsu.stance = '主和';
+
+    theaters.truk.axisControl = 14;
+    theaters.truk.activeFront = false;
+    theaters.marianas.axisControl = 6;
+    theaters.marianas.activeFront = false;
+    theaters.philippines.axisControl = 22;
+    theaters.philippines.activeFront = true;
+    theaters.philippines.alliedPower = 104;
+    theaters.iwo_jima.axisControl = 8;
+    theaters.iwo_jima.activeFront = false;
+    theaters.okinawa.axisControl = 54;
+    theaters.okinawa.activeFront = true;
+    theaters.okinawa.alliedPower = 108;
+    theaters.burma.axisControl = 22;
+    theaters.burma.activeFront = true;
+    theaters.wuhan.axisControl = 58;
+    theaters.guangzhou.axisControl = 60;
+    theaters.australia.australiaStage = 'NONE';
+    flags.australiaStage = 'NONE';
+
+    turn = 81;
+    morale = 41;
+    credibility = 33;
+    interserviceTrust = 44;
+    cabinetRealism = 60;
+    supply = {
+      ...supply,
+      merchantFleetTons: 142,
+      escortReadiness: 62,
+      oilStockpile: 690,
+      oilEfficiency: computeOilEfficiency(690),
+      deiConnected: false,
+      axisCarriersActive: 2,
+      axisBattleshipsActive: 3,
+      alliedCarriersActive: 26,
+    };
+    lastHeadline = '小矶内阁强化本土防卫动员，西南诸岛迎来决战前夜。';
+    lastPublicReaction = '东京大阪夜夜拉响B-29空袭警报，民众对昔日“皇军必胜”号外渐感疲惫麻木。';
+  }
+
+  applyDynamicHistoricalReorgs(theaters, flags, turn);
+
+  const cal = turnToCalendar(turn);
+  const net = recalculateSupplyNetwork(theaters, supply, flags, turn, 18, interserviceTrust, credibility);
+  const initialReport = buildScenarioReport(
+    startYear,
+    net.theaters,
+    net.supply,
+    turn,
+    cal.dateLabel,
+    net.oilDelta,
+    net.merchantBuiltKt,
+    net.isolatedTheaters
+  );
+  const drafts = generateDraftsForReport(initialReport, [lastHeadline]);
 
   return {
     phase: 'TITLE_MENU',
-    turn: 1,
-    year: 1941,
-    month: 12,
-    half: '上旬',
-    dateLabel: '昭和16年(1941)12月上旬',
-    morale: 76,
-    credibility: 84,
-    interserviceTrust: 64,
-    cabinetRealism: 42,
+    turn,
+    year: cal.year,
+    month: cal.month,
+    half: cal.half,
+    dateLabel: cal.dateLabel,
+    morale,
+    credibility,
+    interserviceTrust,
+    cabinetRealism,
     supply: net.supply,
-    flags: initialFlags,
+    flags,
     theaters: net.theaters,
     figures,
-    currentReport: turn1Report,
+    currentReport: initialReport,
     currentDrafts: drafts,
     pendingTurningPoint: null,
     archive: [],
     ending: null,
-    lastHeadline: '帝国正式对美英宣战，大本营报道部全员进入战时管制体制。',
-    lastPublicReaction: '东京街头号外飞舞，国民静候大本营第一份正式战果发表。',
+    lastHeadline,
+    lastPublicReaction,
   };
 }
 
@@ -1016,6 +1668,10 @@ function simulateTurnBattles(
   }
   if (nextTurn >= 3 && !flags.deiCaptured) theaters.dei.activeFront = true;
   if (nextTurn >= 4 && nextTurn <= 20) theaters.burma.activeFront = true;
+  if (nextTurn === 10 && theaters.burma.axisControl < 74) {
+    theaters.burma.axisControl = 76;
+    theaters.burma.activeFront = false;
+  }
   if (nextTurn >= 6) {
     theaters.wake.axisControl = 88;
     theaters.wake.activeFront = false;
@@ -1023,6 +1679,14 @@ function simulateTurnBattles(
   if (nextTurn >= 5 && nextTurn <= 9) {
     theaters.rabaul.activeFront = true;
     theaters.hawaii.activeFront = false;
+  }
+  if (nextTurn === 7 && theaters.rabaul.axisControl < 74) {
+    theaters.rabaul.axisControl = 76;
+    theaters.rabaul.activeFront = false;
+  }
+  if (nextTurn >= 8 && nextTurn <= 10 && theaters.philippines.axisControl < 85) {
+    theaters.philippines.axisControl = 86;
+    theaters.philippines.activeFront = false;
   }
   if (nextTurn === 7 && !flags.deiCaptured) {
     flags.deiCaptured = true;
@@ -1032,18 +1696,67 @@ function simulateTurnBattles(
   if (nextTurn >= 10 && nextTurn <= 12) theaters.rabaul.activeFront = true; // Coral Sea window
   if (nextTurn >= 11 && nextTurn <= 14) theaters.midway.activeFront = true; // Midway window
   if (nextTurn === 15) theaters.midway.activeFront = false;
+  if (nextTurn >= 11 && nextTurn <= 16 && !flags.guadalcanalStarted) {
+    theaters.solomons.activeFront = true; // Japanese advance into Tulagi/Guadalcanal
+    if (nextTurn === 14 && theaters.solomons.axisControl < 58) {
+      theaters.solomons.axisControl = 58;
+    }
+  }
   if (nextTurn >= 18 && nextTurn <= 28 && !flags.guadalcanalEvacuated) theaters.solomons.activeFront = true;
   if (nextTurn >= 28 && flags.guadalcanalEvacuated) theaters.solomons.activeFront = false;
+  if (nextTurn >= 34 && nextTurn <= 52) {
+    theaters.rabaul.activeFront = true; // Operation Cartwheel counteroffensive
+  }
   if (nextTurn >= 48) theaters.truk.activeFront = true;
   if (nextTurn >= 52) theaters.marianas.activeFront = true;
   if (nextTurn >= 54) theaters.burma.activeFront = true; // Imphal / Burma counteroffensive
+  if (nextTurn >= 57 && nextTurn <= 66) {
+    // Operation Ichigo: Hunan-Guangxi corridor
+    theaters.wuhan.activeFront = true;
+    theaters.guangzhou.activeFront = true;
+  }
   if (nextTurn >= 66) theaters.philippines.activeFront = true;
   if (nextTurn >= 74) theaters.iwo_jima.activeFront = true;
   if (nextTurn >= 78) theaters.okinawa.activeFront = true;
-  if (nextTurn >= 89) {
-    // August 1945 Soviet Operation August Storm if war still continues
+  if (nextTurn >= 80 && theaters.burma.axisControl < 32) {
+    theaters.siam.activeFront = true;
+    theaters.malaya.activeFront = true;
+  }
+  if (nextTurn >= 80 && theaters.philippines.axisControl < 34) {
+    theaters.hongkong.activeFront = true;
+    theaters.dei.activeFront = true;
+  }
+  if (nextTurn >= 78 && nextTurn % 2 === 1) {
+    theaters.guangzhou.activeFront = true;
+  }
+
+  // Linked Calcutta theater activation: depends on Burma control & Burma->Calcutta logistics readiness
+  const burmaReadyForIndia =
+    theaters.burma.axisControl >= 58 && !theaters.burma.isolated && theaters.burma.supplyLevel >= 52;
+  if (
+    ((nextTurn >= 54 && nextTurn <= 64) && burmaReadyForIndia) ||
+    (nextTurn >= 12 && nextTurn <= 64 && theaters.burma.axisControl >= 76 && theaters.burma.supplyLevel >= 64)
+  ) {
+    theaters.calcutta.activeFront = true;
+  } else if (nextTurn > 64 && theaters.calcutta.axisControl < 20) {
+    theaters.calcutta.activeFront = false;
+  }
+
+  // August 1945 Soviet entry condition: explicitly check that the war has NOT already ended
+  const warStillActive =
+    state.phase !== 'GAME_OVER' &&
+    state.ending === null &&
+    !checkEndingCondition({ ...state, turn: nextTurn, flags });
+  if (nextTurn >= 89 && warStillActive) {
     theaters.vladivostok.activeFront = true;
     theaters.manchuria.activeFront = true;
+    theaters.korea.activeFront = true;
+    theaters.manchuria.alliedPower = Math.max(theaters.manchuria.alliedPower, 96);
+    theaters.korea.alliedPower = Math.max(theaters.korea.alliedPower, 82);
+    if (nextTurn === 89) {
+      theaters.manchuria.axisControl = Math.min(theaters.manchuria.axisControl, 42);
+      theaters.korea.axisControl = Math.min(theaters.korea.axisControl, 46);
+    }
   }
 
   // Update Australia multi-stage readiness
@@ -1077,7 +1790,13 @@ function simulateTurnBattles(
     const axisPhaseBoost = nextTurn <= 11 ? 1.16 : nextTurn <= 22 ? 0.96 : 0.82;
     const supplyMod = t.isolated ? 0.34 : 0.38 + (t.supplyLevel / 100) * 0.66;
 
-    if (tid !== 'homeland' && tid !== 'manchuria' && tid !== 'korea' && tid !== 'vladivostok') {
+    if (
+      tid !== 'homeland' &&
+      tid !== 'manchuria' &&
+      tid !== 'korea' &&
+      tid !== 'vladivostok' &&
+      tid !== 'chongqing'
+    ) {
       t.alliedPower = clamp(
         Math.round(t.alliedPower + (nextTurn > 10 ? 1.15 * alliedIndustrialSurge * (0.65 + noise * 0.45) : -0.4)),
         12,
@@ -1095,15 +1814,19 @@ function simulateTurnBattles(
       );
     }
 
-    // Strict active-front gating (plus steady China frontline attrition every 2 turns)
+    // Strict active-front gating (plus steady Central China frontline attrition every 2 turns)
     const isActiveCampaign =
       t.activeFront ||
-      (tid === 'china' && nextTurn % 2 === 0);
+      (tid === 'wuhan' && nextTurn % 2 === 0);
 
     if (!isActiveCampaign) return;
 
     const isNavalTheater =
-      tid !== 'china' &&
+      tid !== 'beiping' &&
+      tid !== 'nanjing' &&
+      tid !== 'wuhan' &&
+      tid !== 'guangzhou' &&
+      tid !== 'chongqing' &&
       tid !== 'burma' &&
       tid !== 'calcutta' &&
       tid !== 'manchuria' &&
@@ -1225,12 +1948,19 @@ function simulateTurnBattles(
       }
     }
 
+    if (tid === 'solomons' && nextTurn >= 11 && nextTurn <= 16 && !flags.guadalcanalStarted) {
+      controlDelta = Math.max(controlDelta, nextTurn === 14 ? 20 : 6);
+    }
+
     // Deduct sunk capital ships from active pools
     axisCarriersActive = Math.max(0, axisCarriersActive - ijnLosses.carriers);
     axisBattleshipsActive = Math.max(0, axisBattleshipsActive - ijnLosses.battleships);
     alliedCarriersActive = Math.max(1, alliedCarriersActive - alliedLosses.carriers);
 
     t.axisControl = clamp(t.axisControl + controlDelta, 0, 100);
+    if (tid === 'solomons' && nextTurn === 14 && !flags.guadalcanalStarted && t.axisControl < 60) {
+      t.axisControl = 60;
+    }
     t.units.forEach((u) => {
       if (u.faction === 'ALLIES') {
         u.strength = clamp(Math.round(u.strength - alliedCasualties / 900 + alliedIndustrialSurge * 1.1), 15, 100);
@@ -1320,8 +2050,8 @@ function simulateTurnBattles(
 
   if (battles.length === 0) {
     battles.push({
-      theaterId: 'china',
-      theaterName: '中国战区（南京·汉口）',
+      theaterId: 'wuhan',
+      theaterName: '武汉（华中第11军前线）',
       intensity: 'SKIRMISH',
       attacker: 'AXIS',
       ijaCasualties: 780,
@@ -1330,7 +2060,7 @@ function simulateTurnBattles(
       alliedLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 7 },
       alliedCasualties: 1050,
       controlDelta: 1,
-      summary: '华中与华北派遣军依托南满铁路维持整备与治安扫荡，战线总体维持胶着。',
+      summary: '华中第11军与第13军依托京汉及沪汉补给线维持整备与拉锯攻防，战线总体胶着。',
     });
   }
 
@@ -2413,7 +3143,8 @@ export function publishAndAdvanceTurn(
   }
 
   const sim = simulateTurnBattles(intermediateState, nextTurn);
-  const nextDrafts = generateDraftsForReport(sim.report);
+  const recentHeadlines = [rendered.headline, ...state.archive.slice(0, 4).map((a) => a.headline)];
+  const nextDrafts = generateDraftsForReport(sim.report, recentHeadlines);
 
   return {
     ...intermediateState,

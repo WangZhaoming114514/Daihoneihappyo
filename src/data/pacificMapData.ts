@@ -1,9 +1,9 @@
 import { SupplyRoute, TheaterId } from '../types/game';
 
-export const MAP_GRID_W = 220;
-export const MAP_GRID_H = 136;
+export const MAP_GRID_W = 260;
+export const MAP_GRID_H = 158;
 
-export const LON_MIN = 83; // 83°E (Eastern India / Bay of Bengal)
+export const LON_MIN = 79; // 79°E (Eastern India / Ceylon / Bay of Bengal)
 export const LON_MAX = 208; // 152°W (East of Hawaii)
 export const LAT_MAX = 51; // 51°N (Manchuria / Primorsky / Kurils)
 export const LAT_MIN = -16; // 16°S (Northern Australia / Coral Sea)
@@ -18,12 +18,16 @@ type Polygon = Array<[number, number]>;
 
 // Solid continuous continental Eurasia polygon so there are never interior sea gaps
 const CONTINENTAL_ASIA_POLY: Polygon = [
-  [83.0, 51.0],
-  [136.5, 51.0],
-  [135.4, 44.2],
-  [132.0, 43.0],
-  [130.5, 42.5],
-  [129.0, 40.0],
+  [79.0, 51.0],
+  [140.9, 51.0],
+  [140.5, 49.2],
+  [139.2, 47.2],
+  [137.4, 45.4],
+  [135.5, 44.1],
+  [133.4, 42.9],
+  [131.8, 42.7],
+  [130.6, 42.3],
+  [129.1, 40.2],
   [129.4, 35.2],
   [126.5, 34.8],
   [126.2, 37.8],
@@ -68,7 +72,10 @@ const CONTINENTAL_ASIA_POLY: Polygon = [
   [88.8, 21.8],
   [86.5, 20.3],
   [84.4, 18.8],
-  [83.0, 17.5],
+  [81.8, 16.5],
+  [80.2, 13.0],
+  [79.4, 9.5],
+  [79.0, 8.2],
 ];
 
 const ISLAND_POLYGONS: Array<{ name: string; pts: Polygon; ownerZone?: TheaterId }> = [
@@ -92,7 +99,7 @@ const ISLAND_POLYGONS: Array<{ name: string; pts: Polygon; ownerZone?: TheaterId
     name: 'Sakhalin',
     ownerZone: 'homeland',
     pts: [
-      [141.8, 49.8], [143.9, 49.8], [143.5, 46.1], [142.0, 46.0],
+      [141.9, 50.8], [143.1, 50.6], [143.5, 48.9], [142.8, 47.5], [143.5, 46.1], [142.0, 45.9], [141.7, 48.4],
     ],
   },
   {
@@ -111,9 +118,16 @@ const ISLAND_POLYGONS: Array<{ name: string; pts: Polygon; ownerZone?: TheaterId
   },
   {
     name: 'Hainan',
-    ownerZone: 'china',
+    ownerZone: 'guangzhou',
     pts: [
       [109.2, 19.9], [110.9, 19.8], [110.4, 18.2], [108.7, 18.5],
+    ],
+  },
+  {
+    name: 'Ceylon',
+    ownerZone: 'calcutta',
+    pts: [
+      [80.0, 9.7], [81.6, 8.4], [81.8, 6.2], [80.2, 6.0], [79.6, 8.1],
     ],
   },
   {
@@ -258,16 +272,66 @@ function pointInPoly(px: number, py: number, poly: Polygon): boolean {
 }
 
 function classifyMainlandZone(lon: number, lat: number): TheaterId {
-  if (lat >= 42.2 && lon >= 130.4) return 'vladivostok';
-  if (lon >= 124.3 && lon <= 130.6 && lat >= 34.5 && lat <= 41.2) return 'korea';
-  if (lat >= 39.8 && lon >= 117.5) return 'manchuria';
-  if (lon < 92.2 && lat <= 27.5) return 'calcutta';
-  if (lat <= 7.5 && lon >= 98.0 && lon <= 105.0) return 'malaya';
-  if (lat >= 10.0 && lat <= 22.5 && lon >= 92.2 && lon <= 98.2) return 'burma';
-  if (lat >= 8.0 && lat <= 20.5 && lon > 98.2 && lon <= 103.6) return 'siam';
-  if (lat >= 8.0 && lat <= 22.0 && lon > 103.6 && lon <= 110.0) return 'indochina';
-  if (lon >= 113.0 && lon <= 115.6 && lat >= 21.5 && lat <= 23.2) return 'hongkong';
-  return 'china';
+  // Organic Siberian/Amur/Ussuri frontier curving from Tumen estuary north-northeast
+  const vladFrontierLon =
+    130.5 + Math.max(0, lat - 42.2) * 0.56 + 0.48 * Math.sin((lat - 42.0) * 0.88);
+  const vladSouthLat = 42.0 + 0.3 * Math.sin((lon - 130.0) * 0.85);
+  if (lat >= vladSouthLat && lon >= vladFrontierLon) return 'vladivostok';
+
+  // Korean peninsula separated from Manchuria by curved Yalu-Changbai-Tumen arc
+  const koreaWestLon = 124.2 + 0.36 * Math.sin(lat * 0.82);
+  const yaluTumenLat =
+    39.7 + Math.max(0, lon - 124.0) * 0.46 + 0.36 * Math.sin((lon - 124.0) * 1.15);
+  if (lon >= koreaWestLon && lat <= yaluTumenLat && lat >= 34.0) return 'korea';
+
+  // Manchuria bounded west by Greater Khingan curve & south by Great Wall/Yan ridge
+  const khinganLon = 118.4 - Math.max(0, lat - 40.0) * 0.16 + 0.78 * Math.sin(lat * 0.46);
+  const greatWallLat =
+    39.9 + 0.5 * Math.sin((lon - 117.5) * 0.66) - (lon - 120.5) * 0.12;
+  if (lon >= khinganLon && lat >= greatWallLat) return 'manchuria';
+
+  // Bengal / Assam vs Arakan mountains (Calcutta vs Burma)
+  const arakanLon = 92.2 + 0.62 * Math.sin(lat * 0.45) + (lat - 20.0) * 0.18;
+  const himalayaSouthLat = 27.6 + 0.72 * Math.sin(lon * 0.38);
+  if (lon < arakanLon && lat <= himalayaSouthLat) return 'calcutta';
+
+  // Kra Isthmus / Malay Peninsula
+  if (lat <= 7.8 + 0.42 * Math.sin(lon * 0.72) && lon >= 98.0 && lon <= 105.0) return 'malaya';
+
+  // Burma bounded east by Salween/Dawna curve and north by Kachin-Shan arc
+  const salweenLon = 98.1 + 0.52 * Math.sin(lat * 0.54) + (lat - 14.0) * 0.14;
+  const burmaNorthLat = 23.0 + 0.58 * Math.sin(lon * 0.48);
+  if (lat >= 9.5 && lat <= burmaNorthLat && lon >= arakanLon && lon <= salweenLon) return 'burma';
+
+  // Siam bounded east by curved Mekong River line
+  const mekongLon = 103.5 + 0.62 * Math.sin(lat * 0.46) + (lat - 14.0) * 0.16;
+  const siamNorthLat = 20.4 + 0.52 * Math.sin(lon * 0.54);
+  if (lat >= 7.8 && lat <= siamNorthLat && lon > salweenLon && lon <= mekongLon) return 'siam';
+
+  // French Indochina bounded north by curved Tonkin-Yunnan frontier
+  const tonkinNorthLat = 22.1 + 0.55 * Math.sin(lon * 0.56);
+  if (lat >= 7.8 && lat <= tonkinNorthLat && lon > mekongLon && lon <= 110.2) return 'indochina';
+
+  // Hong Kong Pearl River pocket
+  if (lon >= 113.8 && lon <= 115.6 && lat >= 21.4 && lat <= 22.7) return 'hongkong';
+
+  // Sichuan-Yunnan / Wushan curve separating Chongqing interior from Central/South China
+  const wushanLon = 109.5 + 0.72 * Math.sin(lat * 0.42) + (lat - 28.0) * 0.08;
+  if (lon <= wushanLon && lat >= 22.1) return 'chongqing';
+
+  // Qinling-Huaihe-Yellow River curve separating North China (Beiping) from Central China
+  const huaiheLat = 34.9 + 0.56 * Math.sin((lon - 108.0) * 0.48) - (lon - 114.0) * 0.11;
+  if (lat >= huaiheLat) return 'beiping';
+
+  // Nanling hills curve separating South China (Guangzhou) from Central China
+  const nanlingLat = 26.8 + 0.55 * Math.sin(lon * 0.52) + (lon - 112.0) * 0.08;
+  if (lat <= nanlingLat && lon > wushanLon) return 'guangzhou';
+
+  // Poyang-Wuyi ridge curve separating Lower Yangtze (Nanjing) from Middle Yangtze (Wuhan)
+  const poyangLon = 116.4 + 0.6 * Math.sin(lat * 0.48) + (lat - 30.0) * 0.14;
+  if (lon >= poyangLon) return 'nanjing';
+
+  return 'wuhan';
 }
 
 export interface MapGridCell {
@@ -327,11 +391,17 @@ export const PIXEL_MAP_GRID: MapGridCell[] = (() => {
 export const SUPPLY_ROUTES: SupplyRoute[] = [
   { id: 'r_hl_kor', from: 'homeland', to: 'korea', kind: 'SEA', bidirectional: true, capacityKt: 165, baseRisk: 0.03, note: '关釜联络线（下关—釜山跨海干线）' },
   { id: 'r_kor_man', from: 'korea', to: 'manchuria', kind: 'LAND', bidirectional: true, capacityKt: 155, baseRisk: 0.02, note: '京义线—安奉线朝鲜满洲大陆铁路' },
-  { id: 'r_man_chn', from: 'manchuria', to: 'china', kind: 'LAND', bidirectional: true, capacityKt: 125, baseRisk: 0.03, note: '南满与华北铁路干线' },
-  { id: 'r_hl_chn', from: 'homeland', to: 'china', kind: 'SEA', bidirectional: true, capacityKt: 95, baseRisk: 0.11, note: '东海上海—青岛航路' },
+  { id: 'r_man_bjp', from: 'manchuria', to: 'beiping', kind: 'LAND', bidirectional: true, capacityKt: 135, baseRisk: 0.03, note: '山海关—北平京奉铁路干线' },
+  { id: 'r_bjp_nj', from: 'beiping', to: 'nanjing', kind: 'LAND', bidirectional: true, capacityKt: 115, baseRisk: 0.04, note: '津浦铁路华北—华中干线' },
+  { id: 'r_hl_nj', from: 'homeland', to: 'nanjing', kind: 'SEA', bidirectional: true, capacityKt: 110, baseRisk: 0.10, note: '长崎—上海东海航路' },
+  { id: 'r_nj_wh', from: 'nanjing', to: 'wuhan', kind: 'LAND', bidirectional: true, capacityKt: 92, baseRisk: 0.05, note: '长江水运与沪汉补给干线' },
+  { id: 'r_bjp_wh', from: 'beiping', to: 'wuhan', kind: 'LAND', bidirectional: true, capacityKt: 88, baseRisk: 0.06, note: '平汉铁路华中推进线' },
+  { id: 'r_wh_gz', from: 'wuhan', to: 'guangzhou', kind: 'LAND', bidirectional: true, capacityKt: 62, baseRisk: 0.08, note: '粤汉铁路走廊（一号作战打通段）' },
+  { id: 'r_wh_cq', from: 'wuhan', to: 'chongqing', kind: 'AIR', bidirectional: false, capacityKt: 16, baseRisk: 0.45, note: '宜昌—重庆溯江进击与航空轰炸线（单向）' },
   { id: 'r_hl_oki', from: 'homeland', to: 'okinawa', kind: 'SEA', bidirectional: true, capacityKt: 115, baseRisk: 0.16, note: '鹿儿岛—那霸西南诸岛航线' },
   { id: 'r_oki_tw', from: 'okinawa', to: 'taiwan', kind: 'SEA', bidirectional: true, capacityKt: 110, baseRisk: 0.19, note: '东海南部船团干线' },
   { id: 'r_tw_hk', from: 'taiwan', to: 'hongkong', kind: 'SEA', bidirectional: true, capacityKt: 82, baseRisk: 0.16, note: '高雄—九龙珠江口航线' },
+  { id: 'r_hk_gz', from: 'hongkong', to: 'guangzhou', kind: 'LAND', bidirectional: true, capacityKt: 84, baseRisk: 0.04, note: '广九铁路珠江口补给线' },
   { id: 'r_hk_ic', from: 'hongkong', to: 'indochina', kind: 'SEA', bidirectional: true, capacityKt: 88, baseRisk: 0.22, note: '南中国海沿岸中继线' },
   { id: 'r_tw_ph', from: 'taiwan', to: 'philippines', kind: 'SEA', bidirectional: true, capacityKt: 96, baseRisk: 0.28, note: '巴士海峡跨海补给线' },
   { id: 'r_ic_siam', from: 'indochina', to: 'siam', kind: 'LAND', bidirectional: true, capacityKt: 76, baseRisk: 0.04, note: '西贡—曼谷陆路兵站线' },
@@ -355,9 +425,12 @@ export const SUPPLY_ROUTES: SupplyRoute[] = [
 
 export const CARTOGRAPHIC_KANJI_LABELS: Array<{ label: string; lon: number; lat: number }> = [
   { label: '日本海', lon: 134.8, lat: 39.2 },
-  { label: '東支那海', lon: 124.2, lat: 29.0 },
+  { label: '東支那海', lon: 124.8, lat: 29.0 },
   { label: '南支那海', lon: 114.4, lat: 14.2 },
-  { label: 'ベンガル湾', lon: 89.2, lat: 13.5 },
+  { label: '孟加拉湾', lon: 87.2, lat: 13.5 },
+  { label: '印度洋', lon: 84.0, lat: 3.0 },
+  { label: '西蔵', lon: 89.2, lat: 33.8 },
+  { label: '蒙古', lon: 103.0, lat: 45.2 },
   { label: '婆羅洲', lon: 114.6, lat: 1.5 },
   { label: '蘇門答臘', lon: 100.8, lat: -0.5 },
   { label: '珊瑚海', lon: 155.5, lat: -13.5 },

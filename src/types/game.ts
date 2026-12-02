@@ -2,12 +2,18 @@ export type GamePhase = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
 
 export type TurnHalf = '上旬' | '下旬';
 
+export type StartYearId = 1941 | 1942 | 1943 | 1944 | 1945;
+
 export type TheaterId =
   | 'homeland'
   | 'korea'
   | 'manchuria'
   | 'vladivostok'
-  | 'china'
+  | 'beiping'
+  | 'nanjing'
+  | 'wuhan'
+  | 'guangzhou'
+  | 'chongqing'
   | 'taiwan'
   | 'hongkong'
   | 'indochina'

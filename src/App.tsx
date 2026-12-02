@@ -14,11 +14,19 @@ import { TitleScreen } from './components/TitleScreen';
 import { TopCommandBar } from './components/TopCommandBar';
 import { TurningPointModal } from './components/TurningPointModal';
 import {
+  START_YEAR_SCENARIOS,
   applyTurningPointChoice,
   initializeNewGame,
   publishAndAdvanceTurn,
 } from './engine/wargameEngine';
-import { CommuniqueDraft, GameState, PublishedClaims, SealType, TheaterId } from './types/game';
+import {
+  CommuniqueDraft,
+  GameState,
+  PublishedClaims,
+  SealType,
+  StartYearId,
+  TheaterId,
+} from './types/game';
 import { SaveSlotData, clearAutosave, loadAutosave, saveAutosave } from './utils/saveSystem';
 
 export default function App() {
@@ -28,13 +36,15 @@ export default function App() {
   const [muted, setMuted] = useState<boolean>(false);
   const [autosaveSlot, setAutosaveSlot] = useState<SaveSlotData | null>(() => loadAutosave());
 
-  const handleStart = useCallback(() => {
+  const handleStart = useCallback((startYear: StartYearId = 1941) => {
     retroAudio.playStampThud();
     clearAutosave();
-    const fresh = { ...initializeNewGame(), phase: 'PLAYING' as const };
+    const scenario = START_YEAR_SCENARIOS.find((s) => s.yearId === startYear);
+    const defaultTheater = scenario?.defaultTheater ?? 'hawaii';
+    const fresh = { ...initializeNewGame(startYear), phase: 'PLAYING' as const };
     setGameState(fresh);
-    setSelectedTheaterId('hawaii');
-    saveAutosave(fresh, 'hawaii');
+    setSelectedTheaterId(defaultTheater);
+    saveAutosave(fresh, defaultTheater);
     setAutosaveSlot(loadAutosave());
   }, []);
 
@@ -57,12 +67,11 @@ export default function App() {
   const handleRestart = useCallback(() => {
     retroAudio.playPaperRustle();
     clearAutosave();
-    const fresh = { ...initializeNewGame(), phase: 'PLAYING' as const };
+    const fresh = initializeNewGame(1941);
     setGameState(fresh);
     setSelectedTheaterId('hawaii');
     setArchiveModalOpen(false);
-    saveAutosave(fresh, 'hawaii');
-    setAutosaveSlot(loadAutosave());
+    setAutosaveSlot(null);
   }, []);
 
   const handleToggleMute = useCallback(() => {
@@ -123,7 +132,6 @@ export default function App() {
   if (gameState.phase === 'TITLE_MENU') {
     return (
       <TitleScreen
-        gameState={gameState}
         autosaveSlot={autosaveSlot}
         onStart={handleStart}
         onResumeAutosave={handleResumeAutosave}

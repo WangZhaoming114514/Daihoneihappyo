@@ -183,7 +183,11 @@ export const CommuniqueDesk: React.FC<CommuniqueDeskProps> = ({
                       : draft.source === 'ARMY'
                       ? 'text-[#4D5C37]'
                       : 'text-[#564C40]';
-                  const draftHeadline = renderCommuniqueText(currentReport, draft, claims).headline;
+                  const draftHeadline = renderCommuniqueText(
+                    currentReport,
+                    draft,
+                    selected ? claims : draft.recommendedClaims
+                  ).headline;
                   return (
                     <button
                       key={draft.id}

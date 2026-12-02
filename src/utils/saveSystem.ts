@@ -57,9 +57,17 @@ function hydrateSavedSlot(parsed: SaveSlotData): SaveSlotData | null {
     return null;
   }
   const defaults = createInitialTheaters();
-  const mergedTheaters = { ...defaults, ...parsed.gameState.theaters };
+  const cleanedSaved: Partial<Record<TheaterId, (typeof defaults)['homeland']>> = {};
+  (Object.keys(defaults) as TheaterId[]).forEach((tid) => {
+    if (parsed.gameState.theaters[tid]) {
+      cleanedSaved[tid] = parsed.gameState.theaters[tid];
+    }
+  });
+  const mergedTheaters = { ...defaults, ...cleanedSaved };
+  const safeSelectedTheaterId = mergedTheaters[parsed.selectedTheaterId] ? parsed.selectedTheaterId : 'homeland';
   return {
     ...parsed,
+    selectedTheaterId: safeSelectedTheaterId,
     gameState: {
       ...parsed.gameState,
       theaters: mergedTheaters,
