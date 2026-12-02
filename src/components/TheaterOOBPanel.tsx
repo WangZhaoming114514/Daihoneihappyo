@@ -113,12 +113,17 @@ export const TheaterOOBPanel: React.FC<TheaterOOBPanelProps> = ({
               </div>
             </div>
 
-            {/* Traced Supply Chain & Logistics Note */}
-            <div className="px-2 py-1 border border-[#221D18]/20 bg-[#EFE5CA]/65 text-[11px] text-[#221D18] space-y-0.5">
-              <div>
-                <span className="font-bold text-[#564C40]">补给链路：</span>
-                <span className={theater.isolated ? 'text-[#AD261F] font-semibold' : 'text-[#221D18]'}>
-                  {tracedChainText}
+            {/* Traced Supply Chain, Hub Throughput & Logistics Note */}
+            <div className="px-2 py-1.5 border border-[#221D18]/20 bg-[#EFE5CA]/65 text-[11px] text-[#221D18] space-y-0.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-bold text-[#564C40]">有向补给链路：</span>
+                  <span className={theater.isolated ? 'text-[#AD261F] font-semibold' : 'text-[#221D18]'}>
+                    {tracedChainText}
+                  </span>
+                </div>
+                <span className="font-mono-tabular text-[#564C40]">
+                  优先级 T{theater.priorityTier} · 港站上限 {theater.hubCapacityKt}千吨 · 实达 {theater.supplyDeliveredKt}/{theater.supplyDemandKt}千吨
                 </span>
               </div>
               <div className="text-[#564C40]">{theater.supplyNote}</div>
@@ -127,8 +132,8 @@ export const TheaterOOBPanel: React.FC<TheaterOOBPanelProps> = ({
             {/* Force comparison bar */}
             <div className="space-y-1 pt-0.5">
               <div className="flex justify-between text-xs font-mono-tabular">
-                <span className="text-[#AD261F] font-semibold">皇军实有战力指数 {theater.axisPower}</span>
-                <span className="text-[#1E3A52] font-semibold">盟军推算战力指数 {theater.alliedPower}</span>
+                <span className="text-[#AD261F] font-semibold">皇军与盟邦实有战力 {theater.axisPower}</span>
+                <span className="text-[#1E3A52] font-semibold">盟军推算战力 {theater.alliedPower}</span>
               </div>
               <div className="w-full h-2.5 bg-[#1E3A52] border border-[#221D18] flex overflow-hidden">
                 <div
@@ -163,6 +168,13 @@ export const TheaterOOBPanel: React.FC<TheaterOOBPanelProps> = ({
           {theater.units.map((unit) => {
             const isAllied = unit.faction === 'ALLIES';
             const isNavy = unit.faction === 'IJN';
+            const isThai = unit.faction === 'THAI';
+            const factionBadgeText =
+              unit.faction === 'THAI'
+                ? '泰国盟军·协同'
+                : unit.faction === 'ALLIES'
+                ? 'ALLIES'
+                : unit.faction;
             return (
               <div
                 key={unit.id}
@@ -175,16 +187,26 @@ export const TheaterOOBPanel: React.FC<TheaterOOBPanelProps> = ({
                     ) : unit.unitType === 'AIR' ? (
                       <Plane className="w-3.5 h-3.5 shrink-0 text-[#A15C13]" />
                     ) : (
-                      <Shield className={`w-3.5 h-3.5 shrink-0 ${isAllied ? 'text-[#1E3A52]' : 'text-[#4D5C37]'}`} />
+                      <Shield
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isAllied ? 'text-[#1E3A52]' : isThai ? 'text-[#A15C13]' : 'text-[#4D5C37]'
+                        }`}
+                      />
                     )}
                     <span className="text-xs font-bold text-[#221D18] truncate">{unit.name}</span>
                   </div>
                   <span
                     className={`text-[11px] font-mono-tabular shrink-0 font-bold ${
-                      isAllied ? 'text-[#1E3A52]' : isNavy ? 'text-[#1E3A52]' : 'text-[#4D5C37]'
+                      isAllied
+                        ? 'text-[#1E3A52]'
+                        : isNavy
+                        ? 'text-[#1E3A52]'
+                        : isThai
+                        ? 'text-[#A15C13]'
+                        : 'text-[#4D5C37]'
                     }`}
                   >
-                    {unit.faction} · {unit.strength}%
+                    {factionBadgeText} · {unit.strength}%
                   </span>
                 </div>
                 <div className="text-[11px] text-[#564C40]">

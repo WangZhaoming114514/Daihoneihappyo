@@ -11,8 +11,8 @@ export const TurningPointModal: React.FC<TurningPointModalProps> = ({ event, onC
   return (
     <div className="fixed inset-0 z-50 bg-[#221D18]/65 flex items-center justify-center p-4">
       <div className="w-full max-w-2xl paper-sheet border-2 border-[#221D18] shadow-[6px_6px_0_rgba(34,29,24,0.35)] p-6 space-y-4">
-        <div className="flex items-center justify-between border-b-2 border-[#221D18] pb-2.5">
-          <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#221D18] pb-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <span
               className={`border px-2 py-0.5 text-xs font-bold ${
                 event.diverged
@@ -26,7 +26,12 @@ export const TurningPointModal: React.FC<TurningPointModalProps> = ({ event, onC
                   : '历史轨迹锁定'
                 : '必然历史事件'}
             </span>
-            <span className="text-xs font-mono-tabular text-[#564C40]">{event.dateLabel}</span>
+            <span className="text-xs font-mono-tabular text-[#221D18] font-bold">
+              推演回合：{event.dateLabel}
+            </span>
+            <span className="text-xs font-mono-tabular text-[#564C40]">
+              （{event.historicalDateNote}）
+            </span>
           </div>
           <span className="text-xs font-serif-archive font-bold text-[#AD261F]">大本营紧急御前电报</span>
         </div>

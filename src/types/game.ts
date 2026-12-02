@@ -25,7 +25,9 @@ export type TheaterId =
   | 'midway'
   | 'hawaii';
 
-export type FactionCode = 'IJA' | 'IJN' | 'ALLIES';
+export type FactionCode = 'IJA' | 'IJN' | 'THAI' | 'ALLIES';
+
+export type AustraliaStage = 'NONE' | 'AIR_RAID' | 'SEA_BLOCKADE' | 'LANDING_ASSAULT' | 'OCCUPIED';
 
 export interface UnitFormation {
   id: string;
@@ -45,20 +47,42 @@ export interface TheaterState {
   lon: number;
   lat: number;
   axisControl: number;
-  supplyLevel: number; // 0-100 computed via graph logistics network
-  isolated: boolean; // True if no unbroken path to homeland/manchuria
-  supplyPath: TheaterId[]; // Traced path from supply source
+  supplyLevel: number; // 0-100 computed via directed capacity logistics network
+  isolated: boolean; // True if no unbroken directed path from homeland/manchuria
+  supplyPath: TheaterId[]; // Traced directed path from supply source
   supplyNote: string;
+  hubCapacityKt: number; // Port / rail / airfield throughput ceiling (千吨/半月)
+  supplyDemandKt: number; // Garrison + combat consumption (千吨/半月)
+  supplyDeliveredKt: number; // Actual cargo delivered (千吨/半月)
+  priorityTier: 1 | 2 | 3 | 4; // Logistics allocation priority (1=highest)
   axisPower: number;
   alliedPower: number;
   activeFront: boolean;
+  australiaStage?: AustraliaStage;
   units: UnitFormation[];
 }
 
 export interface SupplyRoute {
+  id: string;
   from: TheaterId;
   to: TheaterId;
   kind: 'SEA' | 'LAND' | 'AIR';
+  bidirectional: boolean;
+  capacityKt: number;
+  baseRisk: number;
+  note: string;
+}
+
+export interface RouteTelemetry {
+  routeId: string;
+  from: TheaterId;
+  to: TheaterId;
+  kind: 'SEA' | 'LAND' | 'AIR';
+  active: boolean;
+  capacityKt: number;
+  effectiveCapacityKt: number;
+  interceptedKt: number;
+  utilizationPct: number;
 }
 
 export interface SupplyNetworkState {
@@ -67,8 +91,14 @@ export interface SupplyNetworkState {
   supplyEfficiency: number; // % 0-100
   escortReadiness: number; // % 0-100 ASW & convoy escort priority
   oilStockpile: number; // 万桶, starts 4300
+  oilEfficiency: number; // continuous 0.42 - 1.00 operational fuel modifier
   oilDeltaLastTurn: number; // net oil change per turn
-  deiConnected: boolean; // True if DEI oilfields connected to Homeland
+  deiConnected: boolean; // True if DEI oilfields have valid return tanker route to Homeland
+  thaiCooperation: number; // 0-100 Thai-Japanese joint war cooperation
+  axisCarriersActive: number;
+  axisBattleshipsActive: number;
+  alliedCarriersActive: number;
+  routeTelemetry: RouteTelemetry[];
 }
 
 export interface LossBreakdown {
@@ -95,6 +125,7 @@ export interface BattleOutcome {
 export interface RealTurnReport {
   turn: number;
   dateLabel: string;
+  historicalContextNote?: string;
   battles: BattleOutcome[];
   totalIjaCasualties: number;
   totalIjnLosses: LossBreakdown;
@@ -174,6 +205,7 @@ export interface TurningPointChoice {
 export interface TurningPointEvent {
   id: string;
   dateLabel: string;
+  historicalDateNote: string;
   title: string;
   category: 'MANDATORY' | 'DIVERGENCE';
   diverged: boolean;
@@ -223,6 +255,9 @@ export interface GameState {
     tojoResigned: boolean;
     homelandBombing: boolean;
     peaceChannelOpen: boolean;
+    australiaStage: AustraliaStage;
+    oob1942Reorg: boolean;
+    oob1944Reorg: boolean;
   };
   theaters: Record<TheaterId, TheaterState>;
   figures: Record<FigureId, HistoricalFigure>;

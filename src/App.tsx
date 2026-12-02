@@ -19,24 +19,50 @@ import {
   publishAndAdvanceTurn,
 } from './engine/wargameEngine';
 import { CommuniqueDraft, GameState, PublishedClaims, SealType, TheaterId } from './types/game';
+import { SaveSlotData, clearAutosave, loadAutosave, saveAutosave } from './utils/saveSystem';
 
 export default function App() {
   const [gameState, setGameState] = useState<GameState>(() => initializeNewGame());
   const [selectedTheaterId, setSelectedTheaterId] = useState<TheaterId>('hawaii');
   const [archiveModalOpen, setArchiveModalOpen] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
+  const [autosaveSlot, setAutosaveSlot] = useState<SaveSlotData | null>(() => loadAutosave());
 
   const handleStart = useCallback(() => {
     retroAudio.playStampThud();
-    setGameState((prev) => ({ ...prev, phase: 'PLAYING' }));
+    clearAutosave();
+    const fresh = { ...initializeNewGame(), phase: 'PLAYING' as const };
+    setGameState(fresh);
+    setSelectedTheaterId('hawaii');
+    saveAutosave(fresh, 'hawaii');
+    setAutosaveSlot(loadAutosave());
+  }, []);
+
+  const handleResumeAutosave = useCallback(() => {
+    const saved = loadAutosave();
+    if (!saved) return;
+    retroAudio.playPaperRustle();
+    setGameState({ ...saved.gameState, phase: 'PLAYING' });
+    setSelectedTheaterId(saved.selectedTheaterId ?? 'hawaii');
+  }, []);
+
+  const handleLoadSave = useCallback((save: SaveSlotData) => {
+    setGameState({ ...save.gameState, phase: 'PLAYING' });
+    setSelectedTheaterId(save.selectedTheaterId ?? 'hawaii');
+    setArchiveModalOpen(false);
+    saveAutosave({ ...save.gameState, phase: 'PLAYING' }, save.selectedTheaterId ?? 'hawaii');
+    setAutosaveSlot(loadAutosave());
   }, []);
 
   const handleRestart = useCallback(() => {
     retroAudio.playPaperRustle();
-    const fresh = initializeNewGame();
-    setGameState({ ...fresh, phase: 'PLAYING' });
+    clearAutosave();
+    const fresh = { ...initializeNewGame(), phase: 'PLAYING' as const };
+    setGameState(fresh);
     setSelectedTheaterId('hawaii');
     setArchiveModalOpen(false);
+    saveAutosave(fresh, 'hawaii');
+    setAutosaveSlot(loadAutosave());
   }, []);
 
   const handleToggleMute = useCallback(() => {
@@ -55,18 +81,27 @@ export default function App() {
           retroAudio.playTurningPointBell();
         }
         const primaryBattle = next.currentReport.battles[0];
+        const nextTheater = primaryBattle ? primaryBattle.theaterId : selectedTheaterId;
         if (primaryBattle) {
           setSelectedTheaterId(primaryBattle.theaterId);
         }
+        saveAutosave(next, nextTheater);
         return next;
       });
     },
-    []
+    [selectedTheaterId]
   );
 
-  const handleTurningPointChoice = useCallback((choiceId: string) => {
-    setGameState((prev) => applyTurningPointChoice(prev, choiceId));
-  }, []);
+  const handleTurningPointChoice = useCallback(
+    (choiceId: string) => {
+      setGameState((prev) => {
+        const next = applyTurningPointChoice(prev, choiceId);
+        saveAutosave(next, selectedTheaterId);
+        return next;
+      });
+    },
+    [selectedTheaterId]
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -86,7 +121,14 @@ export default function App() {
   }, [gameState.phase, gameState.pendingTurningPoint, archiveModalOpen]);
 
   if (gameState.phase === 'TITLE_MENU') {
-    return <TitleScreen gameState={gameState} onStart={handleStart} />;
+    return (
+      <TitleScreen
+        gameState={gameState}
+        autosaveSlot={autosaveSlot}
+        onStart={handleStart}
+        onResumeAutosave={handleResumeAutosave}
+      />
+    );
   }
 
   return (
@@ -110,6 +152,7 @@ export default function App() {
           <PacificSandTable
             theaters={gameState.theaters}
             battles={gameState.currentReport.battles}
+            routeTelemetry={gameState.supply.routeTelemetry}
             selectedTheaterId={selectedTheaterId}
             turn={gameState.turn}
             dateLabel={gameState.dateLabel}
@@ -148,6 +191,8 @@ export default function App() {
       {(archiveModalOpen || gameState.phase === 'PAUSED') && !gameState.pendingTurningPoint && (
         <ArchiveChronicleModal
           mode={gameState.phase === 'PAUSED' ? 'PAUSE' : 'ARCHIVE'}
+          gameState={gameState}
+          selectedTheaterId={selectedTheaterId}
           archive={gameState.archive}
           onClose={() => {
             setArchiveModalOpen(false);
@@ -156,6 +201,7 @@ export default function App() {
             }
           }}
           onRestart={handleRestart}
+          onLoadSave={handleLoadSave}
         />
       )}
 

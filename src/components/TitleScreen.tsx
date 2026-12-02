@@ -1,23 +1,35 @@
 import React, { useEffect } from 'react';
 import { PacificSandTable } from './PacificSandTable';
 import { GameState } from '../types/game';
+import { SaveSlotData } from '../utils/saveSystem';
 
 interface TitleScreenProps {
   gameState: GameState;
+  autosaveSlot: SaveSlotData | null;
   onStart: () => void;
+  onResumeAutosave: () => void;
 }
 
-export const TitleScreen: React.FC<TitleScreenProps> = ({ gameState, onStart }) => {
+export const TitleScreen: React.FC<TitleScreenProps> = ({
+  gameState,
+  autosaveSlot,
+  onStart,
+  onResumeAutosave,
+}) => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        onStart();
+        if (autosaveSlot) {
+          onResumeAutosave();
+        } else {
+          onStart();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onStart]);
+  }, [onStart, onResumeAutosave, autosaveSlot]);
 
   return (
     <div className="w-full h-screen paper-texture flex items-center justify-center p-4 md:p-8 overflow-hidden">
@@ -63,24 +75,33 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ gameState, onStart }) 
 
             <div className="space-y-2.5 pt-2 text-xs md:text-sm text-[#221D18] leading-relaxed border-t border-[#221D18]/20">
               <p>
-                您执掌大本营报道部，每半月审阅前线绝密战况，并从陆军、海军与内阁三方草案中择一篡改、夸大或隐匿损失后向全国发表。
+                您执掌大本营报道部，每半月审阅前线绝密战况与海上兵站船团数据，并从陆军、海军与内阁三方草案中择一篡改或据实向全国发表。
               </p>
               <p className="text-[#564C40]">
-                东条英机、山本五十六、米内光政与木户幸一等高层对真实战损心知肚明。您的每一纸公报不仅左右民间士气与公信力，更将暗中撬动陆海军协作、内阁危机乃至中途岛戒备、山本五十六生死等关键历史转折点。
+                东条英机、山本五十六、米内光政与木户幸一等高层对真实战损心知肚明。您的每一纸公报不仅左右民间士气与公信力，更将影响反潜护航戒备、商船石油枯竭乃至中途岛、山本五十六生死等关键历史分歧。
               </p>
             </div>
           </div>
 
-          <div className="space-y-3 pt-4">
+          <div className="space-y-2.5 pt-4">
+            {autosaveSlot && (
+              <button
+                type="button"
+                onClick={onResumeAutosave}
+                className="w-full py-3 px-6 bg-[#1E3A52] hover:bg-[#2A4D6D] text-[#F7F0DC] font-serif-archive font-bold text-sm tracking-wide border-2 border-[#221D18] transition-colors cursor-pointer"
+              >
+                继续上次战史 · 第{autosaveSlot.turn}回（{autosaveSlot.dateLabel}）
+              </button>
+            )}
             <button
               type="button"
               onClick={onStart}
               className="w-full py-3.5 px-6 bg-[#AD261F] hover:bg-[#8E1E18] text-[#F7F0DC] font-serif-archive font-black text-base tracking-wider border-2 border-[#221D18] transition-colors cursor-pointer"
             >
-              启封作战档 · 开始推演
+              {autosaveSlot ? '启封新档 · 从1941年12月重开' : '启封作战档 · 开始推演'}
             </button>
             <p className="text-[11px] font-mono-tabular text-[#564C40] text-center">
-              Enter / 点击启封 · 点击沙盘查看编制 · 择稿调幅并盖印发表 · Esc 暂停档案
+              支持本地离线单文件运行 · 自动持久化存档 · Esc 随时存取档案柜
             </p>
           </div>
         </div>
@@ -103,7 +124,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ gameState, onStart }) 
               实时太平洋战区像素兵棋沙盘 · 1941年12月上旬态势
             </span>
             <span className="font-mono-tabular text-[#564C40]">
-              21要衝 · 真实编制 · 半月一回合
+              21要衝 · 有向兵站物流 · 半月一回合
             </span>
           </div>
         </div>

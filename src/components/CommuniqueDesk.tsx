@@ -22,9 +22,12 @@ type DeskTab = 'DRAFT' | 'REPORT' | 'CABINET';
 type FactionFilter = 'ALL' | 'ARMY' | 'NAVY' | 'CABINET';
 
 const SEAL_LABELS: Record<SealType, { label: string; hint: string }> = {
-  STANDARD: { label: '大本营发表', hint: '全国广播与报刊公开发行' },
-  TOP_SECRET: { label: '极秘限阅', hint: '仅呈御前与阁僚，民间不登载细节' },
-  SUPPRESSED: { label: '不许可刊载', hint: '扣押消息不发，极易诱发坊间流言' },
+  STANDARD: { label: '大本营发表', hint: '全国广播与报刊公开发行（左右民间士气，虚报过多损及公信力）' },
+  TOP_SECRET: {
+    label: '极秘限阅',
+    hint: '仅呈御前与阁僚传阅：不引发民间虚热，大幅降低海外失信惩罚并提升内阁务实(+4)与护航(+2)',
+  },
+  SUPPRESSED: { label: '不许可刊载', hint: '扣押消息不发，极易诱发坊间流言与士气下滑(-5)' },
 };
 
 export const CommuniqueDesk: React.FC<CommuniqueDeskProps> = ({
@@ -40,6 +43,8 @@ export const CommuniqueDesk: React.FC<CommuniqueDeskProps> = ({
   );
   const [sealType, setSealType] = useState<SealType>('STANDARD');
   const [stamping, setStamping] = useState<boolean>(false);
+  const [showAllBattles, setShowAllBattles] = useState<boolean>(false);
+  const [showRouteDetails, setShowRouteDetails] = useState<boolean>(false);
 
   useEffect(() => {
     const first = gameState.currentDrafts[0];
@@ -507,7 +512,7 @@ export const CommuniqueDesk: React.FC<CommuniqueDeskProps> = ({
               </div>
             </div>
 
-            {/* Imperial Maritime Supply & Fuel Dossier */}
+            {/* Imperial Maritime Supply, Fuel Efficiency & Fleet Dossier */}
             <div className="p-2.5 border border-[#221D18]/35 bg-[#FBF6E8] space-y-2 text-xs">
               <div className="flex items-center justify-between border-b border-[#221D18]/15 pb-1">
                 <span className="font-serif-archive font-bold text-[#221D18]">
@@ -538,32 +543,79 @@ export const CommuniqueDesk: React.FC<CommuniqueDeskProps> = ({
                 <div>
                   重油储备：<span className="font-bold">{gameState.supply.oilStockpile}</span> 万桶 ({currentReport.oilDelta >= 0 ? `+${currentReport.oilDelta}` : currentReport.oilDelta})
                 </div>
+                <div>
+                  连续燃油效率：<span className={`font-bold ${gameState.supply.oilEfficiency < 0.72 ? 'text-[#AD261F]' : 'text-[#4D5C37]'}`}>{Math.round(gameState.supply.oilEfficiency * 100)}%</span>
+                </div>
+                <div>
+                  在役主力：日航母{gameState.supply.axisCarriersActive}·战列{gameState.supply.axisBattleshipsActive} / 美航母{gameState.supply.alliedCarriersActive}
+                </div>
               </div>
-              <div className="text-[11px] text-[#564C40] flex flex-wrap items-center justify-between gap-2 pt-0.5 border-t border-[#221D18]/15">
+              <div className="text-[11px] text-[#564C40] flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#221D18]/15">
                 <span>
-                  南洋油路（兰印→本土）：
+                  南洋油路：
                   <strong className={gameState.supply.deiConnected ? 'text-[#4D5C37]' : 'text-[#AD261F]'}>
-                    {gameState.supply.deiConnected ? '畅通输油中' : '未接通或遭切断'}
+                    {gameState.supply.deiConnected ? '兰印返程输油畅通' : '未接通或遭切断'}
                   </strong>
+                  {' · '}泰日协同 {gameState.supply.thaiCooperation}%
                 </span>
-                {currentReport.isolatedTheaters.length > 0 && (
-                  <span className="text-[#AD261F]">
-                    断补孤立：{currentReport.isolatedTheaters.join('、')}
-                  </span>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setShowRouteDetails((v) => !v)}
+                  className="underline text-[#1E3A52] hover:text-[#AD261F] cursor-pointer"
+                >
+                  {showRouteDetails ? '收起各航道吞吐明细' : `查看航道容量与破交 (${gameState.supply.routeTelemetry.filter((r) => r.active).length}条)`}
+                </button>
               </div>
+              {currentReport.isolatedTheaters.length > 0 && (
+                <div className="text-[11px] text-[#AD261F]">
+                  断补孤立战区：{currentReport.isolatedTheaters.join('、')}
+                </div>
+              )}
+
+              {showRouteDetails && (
+                <div className="pt-1.5 border-t border-[#221D18]/20 max-h-40 overflow-y-auto space-y-1 font-mono-tabular text-[11px]">
+                  {gameState.supply.routeTelemetry
+                    .filter((r) => r.active || r.interceptedKt > 0)
+                    .map((r) => (
+                      <div key={r.routeId} className="flex items-center justify-between gap-2 bg-[#EFE5CA]/50 px-2 py-0.5">
+                        <span className="text-[#221D18] truncate">
+                          {gameState.theaters[r.from]?.name.split('（')[0]} → {gameState.theaters[r.to]?.name.split('（')[0]} ({r.kind})
+                        </span>
+                        <span className="shrink-0 text-[#564C40]">
+                          有效{r.effectiveCapacityKt}/{r.capacityKt}千t · 截损{r.interceptedKt}千t · 负荷{r.utilizationPct}%
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              )}
             </div>
 
             <div className="p-2.5 border border-[#221D18]/25 bg-[#EFE5CA]/70 text-xs text-[#221D18] leading-relaxed">
               <span className="font-bold">总参谋部综述：</span>
               {currentReport.strategicSummary}
+              {currentReport.historicalContextNote && (
+                <div className="mt-1 text-[11px] text-[#564C40] font-mono-tabular">
+                  {currentReport.historicalContextNote}
+                </div>
+              )}
             </div>
 
             <div className="space-y-2">
-              <h4 className="font-serif-archive font-bold text-xs text-[#221D18]">
-                本半月各活跃战区实况（点击联动沙盘）
-              </h4>
-              {currentReport.battles.map((b) => (
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="font-serif-archive font-bold text-xs text-[#221D18]">
+                  本半月各活跃战区实况（共 {currentReport.battles.length} 处 · 点击联动沙盘）
+                </h4>
+                {currentReport.battles.length > 4 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllBattles((v) => !v)}
+                    className="px-2 py-0.5 text-[11px] border border-[#221D18]/40 bg-[#EFE5CA] hover:bg-[#E5D8B4] text-[#221D18] cursor-pointer whitespace-nowrap"
+                  >
+                    {showAllBattles ? '收起至前4处' : `展开全部 (${currentReport.battles.length}处)`}
+                  </button>
+                )}
+              </div>
+              {(showAllBattles ? currentReport.battles : currentReport.battles.slice(0, 4)).map((b) => (
                 <button
                   key={b.theaterId}
                   type="button"

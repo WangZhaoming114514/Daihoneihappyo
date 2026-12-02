@@ -11,12 +11,13 @@ import {
   SUPPLY_ROUTES,
   lonLatToGrid,
 } from '../data/pacificMapData';
-import { BattleOutcome, TheaterId, TheaterState } from '../types/game';
+import { BattleOutcome, RouteTelemetry, TheaterId, TheaterState } from '../types/game';
 import { retroAudio } from '../audio/retroAudio';
 
 interface PacificSandTableProps {
   theaters: Record<TheaterId, TheaterState>;
   battles: BattleOutcome[];
+  routeTelemetry?: RouteTelemetry[];
   selectedTheaterId: TheaterId;
   turn: number;
   dateLabel: string;
@@ -29,14 +30,14 @@ const CANVAS_H = MAP_GRID_H * 2; // 272
 
 // Authentic Japanese Kanji labels for all 21 clickable theaters with clean non-overlapping offsets
 const KANJI_LABELS: Record<TheaterId, { text: string; dx?: number; dy?: number }> = {
-  homeland: { text: '日本本土', dx: 0, dy: -10 },
-  manchuria: { text: '満洲', dx: 0, dy: -10 },
-  china: { text: '支那', dx: 0, dy: -10 },
+  homeland: { text: '日本本土', dx: 0, dy: -11 },
+  manchuria: { text: '満洲', dx: 0, dy: -11 },
+  china: { text: '支那', dx: 0, dy: -11 },
   taiwan: { text: '台湾', dx: 14, dy: -5 },
-  hongkong: { text: '香港', dx: -12, dy: -7 },
+  hongkong: { text: '香港', dx: -13, dy: -8 },
   indochina: { text: '仏印', dx: 15, dy: -4 },
-  siam: { text: '暹羅', dx: -14, dy: 4 },
-  burma: { text: '緬甸', dx: 0, dy: -10 },
+  siam: { text: '暹羅', dx: -15, dy: 4 },
+  burma: { text: '緬甸', dx: 0, dy: -11 },
   malaya: { text: '昭南', dx: -4, dy: 14 },
   dei: { text: '蘭印', dx: 4, dy: 14 },
   philippines: { text: '比律賓', dx: 16, dy: -4 },
@@ -46,15 +47,119 @@ const KANJI_LABELS: Record<TheaterId, { text: string; dx?: number; dy?: number }
   truk: { text: '特魯克', dx: 14, dy: -6 },
   rabaul: { text: '拉包爾', dx: -12, dy: -9 },
   solomons: { text: '所羅門', dx: 15, dy: -9 },
-  australia: { text: '濠太剌利', dx: 0, dy: -9 },
-  wake: { text: '大鳥島', dx: 0, dy: -10 },
-  midway: { text: '中途島', dx: 0, dy: -10 },
-  hawaii: { text: '真珠湾', dx: 0, dy: -10 },
+  australia: { text: '濠太剌利', dx: 0, dy: -10 },
+  wake: { text: '大鳥島', dx: 0, dy: -11 },
+  midway: { text: '中途島', dx: 0, dy: -11 },
+  hawaii: { text: '真珠湾', dx: 0, dy: -11 },
 };
+
+type FlagKind = 'RISING_SUN' | 'USA' | 'UK' | 'ROC' | 'THAI' | 'USSR';
+
+function drawPixelFlag(ctx: CanvasRenderingContext2D, x: number, y: number, kind: FlagKind): void {
+  const w = 13;
+  const h = 9;
+  // Crisp dark border + tiny flagpole
+  ctx.fillStyle = '#221D18';
+  ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
+  ctx.fillRect(x - 1, y + h, 1, 3);
+
+  if (kind === 'RISING_SUN') {
+    ctx.fillStyle = '#FAF4E4';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = '#B8231D';
+    // 16-ray pixel approximation centered at (x+5, y+4)
+    const cx = x + 5;
+    const cy = y + 4;
+    ctx.fillRect(cx - 2, cy - 2, 5, 5);
+    ctx.fillRect(x, cy, w, 1);
+    ctx.fillRect(cx, y, 1, h);
+    ctx.fillRect(x, y, 2, 1);
+    ctx.fillRect(x + w - 2, y, 2, 1);
+    ctx.fillRect(x, y + h - 1, 2, 1);
+    ctx.fillRect(x + w - 2, y + h - 1, 2, 1);
+    ctx.fillRect(x + 2, y + 1, 1, 1);
+    ctx.fillRect(x + 9, y + 1, 1, 1);
+    ctx.fillRect(x + 2, y + 7, 1, 1);
+    ctx.fillRect(x + 9, y + 7, 1, 1);
+  } else if (kind === 'USA') {
+    for (let r = 0; r < h; r++) {
+      ctx.fillStyle = r % 2 === 0 ? '#B8231D' : '#FAF4E4';
+      ctx.fillRect(x, y + r, w, 1);
+    }
+    ctx.fillStyle = '#1C3B6E';
+    ctx.fillRect(x, y, 6, 5);
+    ctx.fillStyle = '#FAF4E4';
+    ctx.fillRect(x + 1, y + 1, 1, 1);
+    ctx.fillRect(x + 3, y + 1, 1, 1);
+    ctx.fillRect(x + 2, y + 2, 1, 1);
+    ctx.fillRect(x + 1, y + 3, 1, 1);
+    ctx.fillRect(x + 3, y + 3, 1, 1);
+  } else if (kind === 'UK') {
+    ctx.fillStyle = '#1B3A70';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = '#FAF4E4';
+    ctx.fillRect(x + 5, y, 3, h);
+    ctx.fillRect(x, y + 3, w, 3);
+    // Saltire pixels
+    ctx.fillRect(x + 1, y + 1, 2, 1);
+    ctx.fillRect(x + 10, y + 1, 2, 1);
+    ctx.fillRect(x + 1, y + 7, 2, 1);
+    ctx.fillRect(x + 10, y + 7, 2, 1);
+    ctx.fillStyle = '#B8231D';
+    ctx.fillRect(x + 6, y, 1, h);
+    ctx.fillRect(x, y + 4, w, 1);
+  } else if (kind === 'ROC') {
+    ctx.fillStyle = '#B8231D';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = '#15346B';
+    ctx.fillRect(x, y, 6, 5);
+    ctx.fillStyle = '#FAF4E4';
+    ctx.fillRect(x + 2, y + 1, 2, 3);
+    ctx.fillRect(x + 1, y + 2, 4, 1);
+  } else if (kind === 'THAI') {
+    ctx.fillStyle = '#B8231D';
+    ctx.fillRect(x, y, w, 2);
+    ctx.fillStyle = '#FAF4E4';
+    ctx.fillRect(x, y + 2, w, 1);
+    ctx.fillStyle = '#1D2F5E';
+    ctx.fillRect(x, y + 3, w, 3);
+    ctx.fillStyle = '#FAF4E4';
+    ctx.fillRect(x, y + 6, w, 1);
+    ctx.fillStyle = '#B8231D';
+    ctx.fillRect(x, y + 7, w, 2);
+  } else if (kind === 'USSR') {
+    ctx.fillStyle = '#B8231D';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = '#E6B83A';
+    ctx.fillRect(x + 2, y + 2, 2, 2);
+    ctx.fillRect(x + 1, y + 3, 1, 1);
+  }
+}
+
+function getTheaterFlag(t: TheaterState, turn: number): FlagKind {
+  if (t.id === 'siam') return 'THAI';
+  if (t.id === 'homeland' || t.id === 'taiwan' || t.id === 'indochina') {
+    return t.axisControl >= 45 ? 'RISING_SUN' : 'USA';
+  }
+  if (t.id === 'manchuria') {
+    return t.axisControl >= 45 ? 'RISING_SUN' : 'USSR';
+  }
+  if (t.id === 'china') {
+    return t.axisControl >= 52 ? 'RISING_SUN' : 'ROC';
+  }
+  if (t.id === 'hongkong' || t.id === 'malaya' || t.id === 'burma' || t.id === 'dei' || t.id === 'rabaul' || t.id === 'australia') {
+    return t.axisControl >= 52 ? 'RISING_SUN' : 'UK';
+  }
+  if (t.id === 'solomons' && turn < 14) {
+    return t.axisControl >= 52 ? 'RISING_SUN' : 'UK';
+  }
+  return t.axisControl >= 52 ? 'RISING_SUN' : 'USA';
+}
 
 export const PacificSandTable: React.FC<PacificSandTableProps> = ({
   theaters,
   battles,
+  routeTelemetry = [],
   selectedTheaterId,
   turn,
   dateLabel,
@@ -96,8 +201,28 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [isReplaying]);
 
-  const stateRef = useRef({ theaters, battles, selectedTheaterId, hoveredId, replayProgress, isReplaying, previewMode });
-  stateRef.current = { theaters, battles, selectedTheaterId, hoveredId, replayProgress, isReplaying, previewMode };
+  const stateRef = useRef({
+    theaters,
+    battles,
+    routeTelemetry,
+    selectedTheaterId,
+    hoveredId,
+    replayProgress,
+    isReplaying,
+    previewMode,
+    turn,
+  });
+  stateRef.current = {
+    theaters,
+    battles,
+    routeTelemetry,
+    selectedTheaterId,
+    hoveredId,
+    replayProgress,
+    isReplaying,
+    previewMode,
+    turn,
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -113,11 +238,13 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
       const {
         theaters: curTheaters,
         battles: curBattles,
+        routeTelemetry: curRoutes,
         selectedTheaterId: selId,
         hoveredId: hovId,
         replayProgress: repProg,
         isReplaying: replaying,
         previewMode: isPreview,
+        turn: curTurn,
       } = stateRef.current;
 
       ctx.imageSmoothingEnabled = false;
@@ -183,7 +310,7 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
         ctx.fillText(cLabel.label, Math.round(gp.x * 2), Math.round(gp.y * 2));
       }
 
-      // 4. Supply lines (active, strained, or severed)
+      // 4. Directed Supply lines (with utilization & interdiction risk visualization)
       const dashOffset = Math.floor(tick / 10) % 6;
       for (const route of SUPPLY_ROUTES) {
         const fromT = curTheaters[route.from];
@@ -196,18 +323,19 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
         const x2 = Math.round(p2.x * 2);
         const y2 = Math.round(p2.y * 2);
 
+        const tel = curRoutes.find((r) => r.routeId === route.id);
         const minSupply = Math.min(fromT.supplyLevel, toT.supplyLevel);
         const routeBroken =
           fromT.isolated ||
           toT.isolated ||
           fromT.axisControl < 38 ||
-          toT.axisControl < 15;
+          toT.axisControl < 14;
         const steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1));
 
-        let color = 'rgba(77, 92, 55, 0.58)';
+        let color = route.kind === 'LAND' ? 'rgba(84, 70, 44, 0.72)' : 'rgba(77, 92, 55, 0.58)';
         if (routeBroken) {
           color = 'rgba(30, 58, 82, 0.28)';
-        } else if (minSupply < 42) {
+        } else if (minSupply < 42 || (tel && tel.utilizationPct >= 95)) {
           color = 'rgba(173, 38, 31, 0.78)';
         } else if (minSupply < 68) {
           color = 'rgba(161, 92, 19, 0.7)';
@@ -224,7 +352,6 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
           }
         }
 
-        // Draw severed crimson X mark on broken axis routes where one end was still contested/garrisoned
         if (!isPreview && routeBroken && (fromT.axisControl >= 22 || toT.axisControl >= 22)) {
           const mx = Math.round((x1 + x2) / 2);
           const my = Math.round((y1 + y2) / 2);
@@ -272,7 +399,27 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
         }
       }
 
-      // 6. Theater markers & force comparison bars
+      // 6. Regional Pixel Flags (旭日旗 / 星条旗 / 米字旗 / 青天白日旗 / 泰・苏旗)
+      if (!isPreview) {
+        // Chongqing / Western China Nationalist ROC flag
+        const rocGp = lonLatToGrid(107.4, 29.6);
+        drawPixelFlag(ctx, Math.round(rocGp.x * 2), Math.round(rocGp.y * 2) - 4, 'ROC');
+
+        // Soviet Far East border watch flag north of Manchuria
+        const ussrGp = lonLatToGrid(129.8, 47.4);
+        drawPixelFlag(ctx, Math.round(ussrGp.x * 2), Math.round(ussrGp.y * 2) - 4, 'USSR');
+
+        // Per-theater sovereign/occupier flags
+        (Object.values(curTheaters) as TheaterState[]).forEach((t) => {
+          const gp = lonLatToGrid(t.lon, t.lat);
+          const cx = Math.round(gp.x * 2);
+          const cy = Math.round(gp.y * 2);
+          const flag = getTheaterFlag(t, curTurn);
+          drawPixelFlag(ctx, cx + 6, cy - 8, flag);
+        });
+      }
+
+      // 7. Theater markers & force comparison bars
       (Object.values(curTheaters) as TheaterState[]).forEach((t) => {
         const gp = lonLatToGrid(t.lon, t.lat);
         const cx = Math.round(gp.x * 2);
@@ -306,10 +453,7 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
         }
         ctx.fillRect(cx - 3, cy - 3, 6, 6);
 
-        if (t.axisControl >= 60) {
-          ctx.fillStyle = '#F7F0DC';
-          ctx.fillRect(cx - 1, cy - 1, 2, 2);
-        } else if (hasBattle) {
+        if (t.axisControl >= 60 || hasBattle) {
           ctx.fillStyle = '#F7F0DC';
           ctx.fillRect(cx - 1, cy - 1, 2, 2);
         }
@@ -329,7 +473,7 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
         }
       });
 
-      // 7. Authentic Japanese Kanji theater labels
+      // 8. Authentic Japanese Kanji theater labels
       if (!isPreview) {
         ctx.font = 'bold 9px "Noto Serif SC", "Noto Sans SC", sans-serif';
         ctx.textAlign = 'center';
@@ -337,10 +481,15 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
           const gp = lonLatToGrid(t.lon, t.lat);
           const cfg = KANJI_LABELS[t.id];
           const cx = Math.round(gp.x * 2 + (cfg.dx ?? 0));
-          const cy = Math.round(gp.y * 2 + (cfg.dy ?? -9));
+          const cy = Math.round(gp.y * 2 + (cfg.dy ?? -10));
           const metrics = ctx.measureText(cfg.text);
           const padW = Math.ceil(metrics.width) + 4;
-          ctx.fillStyle = t.id === selId ? '#221D18' : t.isolated && t.axisControl >= 20 ? 'rgba(247, 224, 216, 0.92)' : 'rgba(247, 240, 220, 0.88)';
+          ctx.fillStyle =
+            t.id === selId
+              ? '#221D18'
+              : t.isolated && t.axisControl >= 20
+              ? 'rgba(247, 224, 216, 0.92)'
+              : 'rgba(247, 240, 220, 0.88)';
           ctx.fillRect(Math.round(cx - padW / 2), cy - 8, padW, 10);
           ctx.fillStyle = t.id === selId ? '#F7F0DC' : t.isolated && t.axisControl >= 20 ? '#AD261F' : '#221D18';
           ctx.fillText(cfg.text, cx, cy);
@@ -399,18 +548,14 @@ export const PacificSandTable: React.FC<PacificSandTableProps> = ({
           </span>
         </div>
         <div className="flex items-center gap-3">
-          <div className="hidden sm:flex items-center gap-3 text-[11px] text-[#564C40]">
+          <div className="hidden sm:flex items-center gap-2.5 text-[11px] text-[#564C40]">
             <span className="inline-flex items-center gap-1">
               <span className="inline-block w-2.5 h-2.5 bg-[#AD261F] border border-[#221D18]" />
-              皇軍支配
+              旭日旗(皇軍)
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="inline-block w-2.5 h-2.5 bg-[#A15C13] border border-[#221D18]" />
-              激戦区
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="inline-block w-2.5 h-2.5 bg-[#1E3A52] border border-[#221D18]" />
-              連合軍
+              <span className="inline-block w-2.5 h-2.5 bg-[#1C3B6E] border border-[#221D18]" />
+              星条·米字·青天白日旗
             </span>
           </div>
           <button

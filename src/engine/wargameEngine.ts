@@ -1,6 +1,7 @@
 import { createInitialFigures, createInitialTheaters } from '../data/historicalOOB';
 import { SUPPLY_ROUTES } from '../data/pacificMapData';
 import {
+  AustraliaStage,
   BattleOutcome,
   CommuniqueDraft,
   FigureId,
@@ -10,6 +11,7 @@ import {
   PublishedArchiveEntry,
   PublishedClaims,
   RealTurnReport,
+  RouteTelemetry,
   SealType,
   SupplyNetworkState,
   SupplyRoute,
@@ -43,6 +45,15 @@ export function turnToCalendar(turn: number): { year: number; month: number; hal
   };
 }
 
+/**
+ * Continuous operational fuel efficiency curve (0.42 - 1.00).
+ * No sudden step cliff: depleting reserves from 4300 -> 2000 -> 800 -> 200 continuously degrades sortie capability.
+ */
+export function computeOilEfficiency(oilStockpile: number): number {
+  const norm = clamp(oilStockpile / 3400, 0, 1);
+  return Math.round(clamp(0.42 + 0.58 * Math.pow(norm, 0.72), 0.42, 1.0) * 100) / 100;
+}
+
 function sumLosses(battles: BattleOutcome[], side: 'ijn' | 'allied'): LossBreakdown {
   return battles.reduce<LossBreakdown>(
     (acc, b) => {
@@ -58,99 +69,170 @@ function sumLosses(battles: BattleOutcome[], side: 'ijn' | 'allied'): LossBreakd
   );
 }
 
-// Build undirected adjacency list from SUPPLY_ROUTES
-const ROUTE_ADJACENCY: Record<TheaterId, Array<{ neighbor: TheaterId; kind: SupplyRoute['kind'] }>> = (() => {
-  const adj = {} as Record<TheaterId, Array<{ neighbor: TheaterId; kind: SupplyRoute['kind'] }>>;
-  for (const r of SUPPLY_ROUTES) {
-    if (!adj[r.from]) adj[r.from] = [];
-    if (!adj[r.to]) adj[r.to] = [];
-    adj[r.from].push({ neighbor: r.to, kind: r.kind });
-    adj[r.to].push({ neighbor: r.from, kind: r.kind });
-  }
-  return adj;
-})();
+interface DirectedEdge {
+  route: SupplyRoute;
+  from: TheaterId;
+  to: TheaterId;
+}
 
-interface TracedPath {
+function buildDirectedEdges(flags: GameState['flags']): DirectedEdge[] {
+  const edges: DirectedEdge[] = [];
+  for (const r of SUPPLY_ROUTES) {
+    let routeCopy = r;
+    // If Australia escalates to landing/occupation, rabaul->australia acts as an amphibious sea corridor
+    if (
+      r.id === 'r_rab_aus' &&
+      (flags.australiaStage === 'LANDING_ASSAULT' || flags.australiaStage === 'OCCUPIED')
+    ) {
+      routeCopy = {
+        ...r,
+        kind: 'SEA',
+        capacityKt: 54,
+        baseRisk: 0.44,
+        note: '新几内亚—北澳两栖登陆兵站航道',
+      };
+    }
+    edges.push({ route: routeCopy, from: r.from, to: r.to });
+    if (routeCopy.bidirectional) {
+      edges.push({ route: routeCopy, from: r.to, to: r.from });
+    }
+  }
+  return edges;
+}
+
+interface TracedLogisticsPath {
   connected: boolean;
   path: TheaterId[];
+  routeIds: string[];
   seaHops: number;
   airHops: number;
   landOnly: boolean;
+  bottleneckCapKt: number;
 }
 
-function traceSupplyPathBFS(
+function findBestDirectedPath(
   targetId: TheaterId,
-  theaters: Record<TheaterId, TheaterState>
-): TracedPath {
+  theaters: Record<TheaterId, TheaterState>,
+  adjacency: Record<TheaterId, DirectedEdge[]>,
+  routeEffectiveCap: Record<string, number>
+): TracedLogisticsPath {
   if (targetId === 'homeland' || targetId === 'manchuria') {
-    const selfOk = theaters[targetId].axisControl >= 40;
+    const ok = theaters[targetId].axisControl >= 40;
     return {
-      connected: selfOk,
+      connected: ok,
       path: [targetId],
+      routeIds: [],
       seaHops: 0,
       airHops: 0,
       landOnly: true,
+      bottleneckCapKt: theaters[targetId].hubCapacityKt,
     };
   }
 
   const target = theaters[targetId];
-  if (target.axisControl < 15) {
-    return { connected: false, path: [], seaHops: 0, airHops: 0, landOnly: false };
+  if (target.axisControl < 14 && !(targetId === 'australia' && target.australiaStage === 'AIR_RAID')) {
+    return { connected: false, path: [], routeIds: [], seaHops: 0, airHops: 0, landOnly: false, bottleneckCapKt: 0 };
   }
 
-  const queue: Array<{
+  interface QueueNode {
     id: TheaterId;
     path: TheaterId[];
+    routeIds: string[];
     seaHops: number;
     airHops: number;
-  }> = [];
-  const visited = new Set<TheaterId>();
+    minCap: number;
+  }
+
+  const queue: QueueNode[] = [];
+  const bestCapAt: Partial<Record<TheaterId, number>> = {};
 
   if (theaters.homeland.axisControl >= 40) {
-    queue.push({ id: 'homeland', path: ['homeland'], seaHops: 0, airHops: 0 });
-    visited.add('homeland');
+    queue.push({
+      id: 'homeland',
+      path: ['homeland'],
+      routeIds: [],
+      seaHops: 0,
+      airHops: 0,
+      minCap: theaters.homeland.hubCapacityKt,
+    });
+    bestCapAt.homeland = theaters.homeland.hubCapacityKt;
   }
   if (theaters.manchuria.axisControl >= 40) {
-    queue.push({ id: 'manchuria', path: ['manchuria'], seaHops: 0, airHops: 0 });
-    visited.add('manchuria');
+    queue.push({
+      id: 'manchuria',
+      path: ['manchuria'],
+      routeIds: [],
+      seaHops: 0,
+      airHops: 0,
+      minCap: theaters.manchuria.hubCapacityKt,
+    });
+    bestCapAt.manchuria = theaters.manchuria.hubCapacityKt;
   }
+
+  let bestResult: TracedLogisticsPath | null = null;
 
   while (queue.length > 0) {
     const cur = queue.shift()!;
-    const neighbors = ROUTE_ADJACENCY[cur.id] ?? [];
-    for (const edge of neighbors) {
-      const nextId = edge.neighbor;
+    const outEdges = adjacency[cur.id] ?? [];
+
+    for (const edge of outEdges) {
+      const nextId = edge.to;
+      if (cur.path.includes(nextId)) continue;
       const nextNode = theaters[nextId];
       if (!nextNode) continue;
 
-      const nextSea = cur.seaHops + (edge.kind === 'SEA' ? 1 : 0);
-      const nextAir = cur.airHops + (edge.kind === 'AIR' ? 1 : 0);
+      const edgeCap = routeEffectiveCap[edge.route.id] ?? 0;
+      if (edgeCap <= 0) continue;
+
+      const nextMinCap = Math.min(cur.minCap, edgeCap, nextNode.hubCapacityKt);
+      const nextSea = cur.seaHops + (edge.route.kind === 'SEA' ? 1 : 0);
+      const nextAir = cur.airHops + (edge.route.kind === 'AIR' ? 1 : 0);
       const nextPath = [...cur.path, nextId];
+      const nextRouteIds = [...cur.routeIds, edge.route.id];
 
       if (nextId === targetId) {
-        return {
-          connected: true,
-          path: nextPath,
-          seaHops: nextSea,
-          airHops: nextAir,
-          landOnly: nextSea === 0 && nextAir === 0,
-        };
+        if (!bestResult || nextMinCap > bestResult.bottleneckCapKt) {
+          bestResult = {
+            connected: true,
+            path: nextPath,
+            routeIds: nextRouteIds,
+            seaHops: nextSea,
+            airHops: nextAir,
+            landOnly: nextSea === 0 && nextAir === 0,
+            bottleneckCapKt: nextMinCap,
+          };
+        }
+        continue;
       }
 
-      // Intermediate relay hubs must have axisControl >= 38 to forward convoys/troops
-      if (!visited.has(nextId) && nextNode.axisControl >= 38) {
-        visited.add(nextId);
-        queue.push({
-          id: nextId,
-          path: nextPath,
-          seaHops: nextSea,
-          airHops: nextAir,
-        });
+      // Intermediate relay hubs require solid control >= 38 to forward convoys
+      if (nextNode.axisControl >= 38) {
+        if ((bestCapAt[nextId] ?? -1) < nextMinCap) {
+          bestCapAt[nextId] = nextMinCap;
+          queue.push({
+            id: nextId,
+            path: nextPath,
+            routeIds: nextRouteIds,
+            seaHops: nextSea,
+            airHops: nextAir,
+            minCap: nextMinCap,
+          });
+        }
       }
     }
   }
 
-  return { connected: false, path: [], seaHops: 0, airHops: 0, landOnly: false };
+  return (
+    bestResult ?? {
+      connected: false,
+      path: [],
+      routeIds: [],
+      seaHops: 0,
+      airHops: 0,
+      landOnly: false,
+      bottleneckCapKt: 0,
+    }
+  );
 }
 
 function recalculateSupplyNetwork(
@@ -158,144 +240,242 @@ function recalculateSupplyNetwork(
   prevSupply: SupplyNetworkState,
   flags: GameState['flags'],
   turn: number,
-  merchantLossThisTurnKt: number,
-  interserviceTrust: number
+  extraBattleMerchantLossKt: number,
+  interserviceTrust: number,
+  credibility: number
 ): {
   theaters: Record<TheaterId, TheaterState>;
   supply: SupplyNetworkState;
   merchantBuiltKt: number;
+  convoyLossKt: number;
   oilDelta: number;
   isolatedTheaters: string[];
 } {
   const nextTheaters: Record<TheaterId, TheaterState> = JSON.parse(JSON.stringify(theaters));
+  const edges = buildDirectedEdges(flags);
+  const adjacency = {} as Record<TheaterId, DirectedEdge[]>;
+  for (const e of edges) {
+    if (!adjacency[e.from]) adjacency[e.from] = [];
+    adjacency[e.from].push(e);
+  }
 
-  // 1. Trace BFS paths for every theater
-  const tracedMap = {} as Record<TheaterId, TracedPath>;
-  let activeSeaNodes = 0;
-  let distantPerimeterDemand = 0;
+  const oilEff = computeOilEfficiency(prevSupply.oilStockpile);
+  const thaiCoop = clamp(
+    Math.round(68 + (credibility - 50) * 0.25 + (interserviceTrust - 50) * 0.2 - Math.max(0, turn - 60) * 0.35),
+    25,
+    95
+  );
 
+  // 1. Compute per-route enemy interdiction, convoy sinkings, and effective capacity
+  const routeEffectiveCap: Record<string, number> = {};
+  const routeUsedKt: Record<string, number> = {};
+  const routeInterceptedKt: Record<string, number> = {};
+  const uniqueRoutes: Record<string, SupplyRoute> = {};
+
+  const warSubPressure = Math.min(1.65, 0.28 + Math.max(0, turn - 4) * 0.019);
+  const escortMitigation = clamp(1.38 - prevSupply.escortReadiness / 108, 0.42, 1.32);
+
+  for (const e of edges) {
+    const r = e.route;
+    uniqueRoutes[r.id] = r;
+    if (routeEffectiveCap[r.id] !== undefined) continue;
+
+    const fromT = nextTheaters[r.from];
+    const toT = nextTheaters[r.to];
+
+    // Thai alliance cooperation modulates Siam->Burma overland rail capacity
+    let modCap = r.capacityKt;
+    if (r.id === 'r_siam_bur') {
+      modCap = Math.round(r.capacityKt * (0.65 + (thaiCoop / 100) * 0.45));
+    }
+
+    // Nearby contested/allied nodes raise risk on sea routes
+    const threatBoost = (fromT.axisControl < 55 || toT.axisControl < 55 ? 0.25 : 0);
+    const effectiveRisk = clamp(r.baseRisk * warSubPressure * escortMitigation + threatBoost, 0.02, 0.88);
+
+    const intercepted =
+      r.kind === 'LAND'
+        ? Math.round(modCap * effectiveRisk * 0.35)
+        : Math.round(modCap * effectiveRisk * 0.52);
+
+    const effCap = Math.max(4, Math.round((modCap - intercepted) * (r.kind === 'SEA' ? 0.72 + 0.28 * oilEff : 1.0)));
+
+    routeEffectiveCap[r.id] = effCap;
+    routeInterceptedKt[r.id] = r.kind === 'SEA' ? Math.max(0, Math.round(intercepted * 0.28)) : 0;
+    routeUsedKt[r.id] = 0;
+  }
+
+  // 2. Find directed supply path for each theater
+  const tracedMap = {} as Record<TheaterId, TracedLogisticsPath>;
   (Object.keys(nextTheaters) as TheaterId[]).forEach((tid) => {
     const t = nextTheaters[tid];
-    const traced = traceSupplyPathBFS(tid, nextTheaters);
-    tracedMap[tid] = traced;
-
-    if (tid !== 'homeland' && tid !== 'manchuria' && t.axisControl >= 22) {
-      if (traced.connected && !traced.landOnly) {
-        activeSeaNodes += 1;
-        distantPerimeterDemand += traced.seaHops * 14 + (t.activeFront ? 18 : 8);
-      }
-    }
+    // Update theater supply demand dynamically from garrison size, combat, & perimeter tightening
+    const baseDemand =
+      tid === 'homeland'
+        ? 110
+        : Math.round((16 + (t.axisPower * 0.36)) * (t.activeFront ? 1.32 : 0.92) * (flags.perimeterTightened && t.priorityTier >= 3 ? 0.75 : 1.0));
+    t.supplyDemandKt = clamp(baseDemand, 12, 140);
+    tracedMap[tid] = findBestDirectedPath(tid, nextTheaters, adjacency, routeEffectiveCap);
   });
 
-  // 2. Merchant tonnage balance (万吨 vs 千吨 loss/build)
-  const homelandDamaged = flags.homelandBombing ? 0.55 : 1.0;
-  const oilStarvedBuildFactor = prevSupply.oilStockpile < 650 ? 0.65 : 1.0;
-  const merchantBuiltKt = Math.round(
-    (20 + Math.min(26, Math.floor(turn * 0.55))) * homelandDamaged * oilStarvedBuildFactor
-  );
-  const netMerchantDeltaMt = (merchantBuiltKt - merchantLossThisTurnKt) / 10;
-  const merchantFleetTons = clamp(Math.round((prevSupply.merchantFleetTons + netMerchantDeltaMt) * 10) / 10, 65, 720);
+  // 3. Allocate global merchant shipping capacity & route capacities in priority order (Tier 1 -> Tier 4)
+  const orderedIds = (Object.keys(nextTheaters) as TheaterId[]).sort((a, b) => {
+    const ta = nextTheaters[a];
+    const tb = nextTheaters[b];
+    if (ta.priorityTier !== tb.priorityTier) return ta.priorityTier - tb.priorityTier;
+    if (ta.activeFront !== tb.activeFront) return ta.activeFront ? -1 : 1;
+    return b.localeCompare(a);
+  });
 
-  const perimeterDiscount = flags.perimeterTightened ? 78 : 0;
-  const requiredTonnage = clamp(
-    Math.round(285 + activeSeaNodes * 16 + distantPerimeterDemand * 0.65 - perimeterDiscount),
-    210,
-    620
-  );
+  // Global merchant lift per half-month (in 千吨 units across fleet)
+  let remainingSeaLiftKt = Math.round(prevSupply.merchantFleetTons * 0.92 * (0.65 + 0.35 * oilEff));
+  let totalSeaDemandKt = 0;
+  let routeConvoySunkKt = extraBattleMerchantLossKt;
 
-  const rawEfficiency = Math.round((merchantFleetTons / Math.max(180, requiredTonnage)) * 100);
-  const oilOperationalPenalty = prevSupply.oilStockpile < 500 ? 22 : prevSupply.oilStockpile < 1100 ? 10 : 0;
-  const supplyEfficiency = clamp(rawEfficiency - oilOperationalPenalty, 14, 100);
-
-  // 3. DEI oil connection check
-  const deiTraced = tracedMap.dei;
-  const deiConnected =
-    nextTheaters.dei.axisControl >= 58 &&
-    deiTraced.connected &&
-    (nextTheaters.malaya.axisControl >= 40 || nextTheaters.philippines.axisControl >= 40);
-
-  // 4. Oil stockpile update (万桶)
-  const domesticSynthetic = flags.homelandBombing ? 12 : 24;
-  const deiPumped = deiConnected ? Math.round(135 * (supplyEfficiency / 100) * (prevSupply.escortReadiness / 100 * 0.45 + 0.55)) : 0;
-  const fleetFuelBurn = 72 + Math.min(48, Math.floor(activeSeaNodes * 4.5)) + (flags.perimeterTightened ? -14 : 0);
-  const oilDelta = Math.round(domesticSynthetic + deiPumped - fleetFuelBurn);
-  const oilStockpile = clamp(prevSupply.oilStockpile + oilDelta, 0, 5200);
-
-  // 5. Assign each theater's supplyLevel, isolated, supplyPath, supplyNote
   const isolatedTheaters: string[] = [];
 
-  (Object.keys(nextTheaters) as TheaterId[]).forEach((tid, idx) => {
+  for (const tid of orderedIds) {
     const t = nextTheaters[tid];
     const traced = tracedMap[tid];
-    const noise = seededNoise(turn, idx + 41);
 
     if (tid === 'homeland' || tid === 'manchuria') {
       t.isolated = false;
       t.supplyPath = traced.path;
-      t.supplyLevel = clamp(Math.round(98 - (flags.homelandBombing ? 12 : 0) - (oilStockpile < 600 ? 8 : 0)), 55, 100);
-      t.supplyNote = tid === 'homeland'
-        ? flags.homelandBombing
-          ? '本土工业与铁路网遭美机持续空袭，燃料配给紧缩'
-          : '帝国本土军工总后方与主力锚地'
-        : '经朝鲜半岛与南满铁路直连本土，补给稳定';
-      return;
+      t.supplyDeliveredKt = Math.min(t.supplyDemandKt, t.hubCapacityKt);
+      t.supplyLevel = clamp(
+        Math.round((t.supplyDeliveredKt / t.supplyDemandKt) * 100 - (flags.homelandBombing ? 12 : 0)),
+        52,
+        100
+      );
+      t.supplyNote =
+        tid === 'homeland'
+          ? flags.homelandBombing
+            ? '本土港口与铁路网遭B-29持续空袭，港口吞吐受损'
+            : '帝国工业与船团母港枢纽（直供）'
+          : '经南满铁路与关釜航线稳定保障，吞吐充足';
+      continue;
     }
 
     if (!traced.connected) {
       t.isolated = true;
       t.supplyPath = [];
-      const baseIsolated = t.axisControl >= 25 ? 24 : 12;
-      t.supplyLevel = clamp(Math.round(baseIsolated + (noise - 0.5) * 6), 8, 32);
+      t.supplyDeliveredKt = t.axisControl >= 25 ? Math.round(t.supplyDemandKt * 0.16) : 0;
+      t.supplyLevel = t.axisControl >= 25 ? clamp(Math.round((t.supplyDeliveredKt / t.supplyDemandKt) * 100), 10, 26) : 8;
       t.supplyNote =
         t.axisControl < 15
-          ? '盟军稳固掌控该域，皇军无常驻兵站线'
-          : '海上补给通道已遭切断，守备部队陷入孤立断补！';
+          ? '盟军掌控该战区，皇军无有效有向补给线'
+          : '前向补给节点控制不足或航线中断，守军断补孤立！';
       if (t.axisControl >= 22 && tid !== 'australia') {
         isolatedTheaters.push(t.name.split('（')[0].split(' · ')[0]);
       }
-      return;
+      continue;
     }
 
     t.isolated = false;
     t.supplyPath = traced.path;
 
-    if (traced.landOnly) {
-      const landLevel = clamp(
-        Math.round(86 - (traced.path.length - 1) * 5 + (interserviceTrust - 50) * 0.14 + (noise - 0.5) * 4),
-        48,
-        96
-      );
-      t.supplyLevel = landLevel;
-      t.supplyNote = '依托大陆铁路与公路兵站线输送，不受美潜艇封锁';
-    } else if (traced.airHops > 0) {
-      const airLevel = clamp(
-        Math.round(supplyEfficiency * 0.62 - traced.seaHops * 6 - traced.airHops * 10 + (noise - 0.5) * 5),
-        24,
-        78
-      );
-      t.supplyLevel = airLevel;
-      t.supplyNote = `末端依赖航空或高速舰强行输送（海程${traced.seaHops}段·空程${traced.airHops}段）`;
-    } else {
-      const escortDrag = Math.max(0.35, 1.15 - prevSupply.escortReadiness / 110);
-      const seaLevel = clamp(
-        Math.round(
-          supplyEfficiency -
-            traced.seaHops * (4.5 * escortDrag) +
-            (interserviceTrust - 50) * 0.14 +
-            (noise - 0.5) * 4
-        ),
-        18,
-        98
-      );
-      t.supplyLevel = seaLevel;
-      t.supplyNote =
-        seaLevel >= 70
-          ? `经 ${traced.seaHops} 段海运航道畅通输送（护航戒备 ${prevSupply.escortReadiness}%）`
-          : seaLevel >= 45
-          ? `经 ${traced.seaHops} 段航路屡遭美潜艇袭扰，运输船团损耗加剧`
-          : `船腹与重油双双枯竭，前线弹药粮秣仅能勉强维持 ${seaLevel}%`;
+    // Check residual capacity along each route leg
+    let minLegAvail = t.hubCapacityKt;
+    for (const rid of traced.routeIds) {
+      const avail = Math.max(0, routeEffectiveCap[rid] - routeUsedKt[rid]);
+      minLegAvail = Math.min(minLegAvail, avail);
     }
+
+    let delivered = 0;
+    if (traced.landOnly) {
+      delivered = Math.min(t.supplyDemandKt, minLegAvail);
+      t.supplyNote = `纯陆路运输（需${t.supplyDemandKt}千吨 / 达${delivered}千吨），不受潜艇封锁`;
+    } else {
+      totalSeaDemandKt += t.supplyDemandKt;
+      delivered = Math.min(t.supplyDemandKt, minLegAvail, remainingSeaLiftKt);
+      remainingSeaLiftKt = Math.max(0, remainingSeaLiftKt - delivered);
+
+      // Accumulate convoy sinkings specifically on active utilized sea legs
+      for (const rid of traced.routeIds) {
+        routeUsedKt[rid] += delivered;
+        if (uniqueRoutes[rid].kind === 'SEA' && delivered > 0) {
+          routeConvoySunkKt += Math.max(1, Math.round(routeInterceptedKt[rid] * 0.25));
+        }
+      }
+
+      if (traced.airHops > 0) {
+        t.supplyNote = `末端空运/高速渗透（海${traced.seaHops}段·空${traced.airHops}段，运抵 ${delivered}/${t.supplyDemandKt} 千吨）`;
+      } else {
+        const bottleneckNote = minLegAvail < t.supplyDemandKt ? ' · 航线吞吐或港口受限' : '';
+        t.supplyNote = `海运需 ${t.supplyDemandKt} 千吨 · 实达 ${delivered} 千吨${bottleneckNote}`;
+      }
+    }
+
+    if (traced.landOnly) {
+      for (const rid of traced.routeIds) {
+        routeUsedKt[rid] += delivered;
+      }
+    }
+
+    t.supplyDeliveredKt = delivered;
+    t.supplyLevel = clamp(Math.round((delivered / Math.max(1, t.supplyDemandKt)) * 100), 12, 100);
+  }
+
+  // 4. Route telemetry snapshot
+  const routeTelemetry: RouteTelemetry[] = Object.values(uniqueRoutes).map((r) => {
+    const eff = routeEffectiveCap[r.id] ?? 0;
+    const used = routeUsedKt[r.id] ?? 0;
+    const fromOk = nextTheaters[r.from].axisControl >= 38;
+    const toOk = nextTheaters[r.to].axisControl >= 14;
+    return {
+      routeId: r.id,
+      from: r.from,
+      to: r.to,
+      kind: r.kind,
+      active: fromOk && toOk && used > 0,
+      capacityKt: r.capacityKt,
+      effectiveCapacityKt: eff,
+      interceptedKt: routeInterceptedKt[r.id] ?? 0,
+      utilizationPct: eff > 0 ? clamp(Math.round((used / eff) * 100), 0, 100) : 0,
+    };
   });
+
+  // 5. Merchant shipping balance (万吨) & required tonnage
+  const homelandFactor = flags.homelandBombing ? 0.55 : 1.0;
+  const merchantBuiltKt = Math.round((20 + Math.min(24, Math.floor(turn * 0.5))) * homelandFactor * (0.65 + 0.35 * oilEff));
+  const merchantFleetTons = clamp(
+    Math.round((prevSupply.merchantFleetTons + (merchantBuiltKt - routeConvoySunkKt) / 10) * 10) / 10,
+    55,
+    720
+  );
+
+  const requiredTonnage = clamp(Math.round(totalSeaDemandKt * 1.15 + 85), 180, 640);
+  const ratioEff = Math.round((merchantFleetTons / Math.max(180, requiredTonnage)) * 100);
+  const supplyEfficiency = clamp(Math.round(ratioEff * (0.75 + 0.25 * oilEff)), 14, 100);
+
+  // 6. Check DEI -> Homeland Return Tanker Link (strictly requires malaya/philippines -> taiwan -> okinawa -> homeland)
+  const deiReturnLink =
+    nextTheaters.dei.axisControl >= 58 &&
+    nextTheaters.taiwan.axisControl >= 45 &&
+    nextTheaters.okinawa.axisControl >= 45 &&
+    nextTheaters.homeland.axisControl >= 45 &&
+    (nextTheaters.malaya.axisControl >= 42 || nextTheaters.philippines.axisControl >= 42);
+
+  const returnBottleneckCap = deiReturnLink
+    ? Math.min(
+        routeEffectiveCap.r_mal_dei || routeEffectiveCap.r_ph_dei || 0,
+        routeEffectiveCap.r_tw_hk || routeEffectiveCap.r_tw_ph || 45,
+        routeEffectiveCap.r_oki_tw || 50,
+        routeEffectiveCap.r_hl_oki || 50
+      )
+    : 0;
+
+  const deiOilPumped = deiReturnLink
+    ? Math.round(140 * clamp(returnBottleneckCap / 70, 0.25, 1.15) * (supplyEfficiency / 100))
+    : 0;
+  const domesticSynthetic = flags.homelandBombing ? 12 : 24;
+  const fleetFuelBurn =
+    56 +
+    Math.round(prevSupply.axisCarriersActive * 2.5 + prevSupply.axisBattleshipsActive * 2.0) +
+    Math.round(totalSeaDemandKt * 0.08);
+  const oilDelta = Math.round(domesticSynthetic + deiOilPumped - fleetFuelBurn);
+  const oilStockpile = clamp(prevSupply.oilStockpile + oilDelta, 0, 5200);
+  const nextOilEff = computeOilEfficiency(oilStockpile);
 
   return {
     theaters: nextTheaters,
@@ -305,10 +485,17 @@ function recalculateSupplyNetwork(
       supplyEfficiency,
       escortReadiness: prevSupply.escortReadiness,
       oilStockpile,
+      oilEfficiency: nextOilEff,
       oilDeltaLastTurn: oilDelta,
-      deiConnected,
+      deiConnected: deiReturnLink,
+      thaiCooperation: thaiCoop,
+      axisCarriersActive: prevSupply.axisCarriersActive,
+      axisBattleshipsActive: prevSupply.axisBattleshipsActive,
+      alliedCarriersActive: prevSupply.alliedCarriersActive,
+      routeTelemetry,
     },
     merchantBuiltKt,
+    convoyLossKt: routeConvoySunkKt,
     oilDelta,
     isolatedTheaters,
   };
@@ -356,6 +543,19 @@ function createTurn1Report(): RealTurnReport {
       summary: '第23军第38师团突入九龙半岛，攻破醉酒湾英军防线并炮击维多利亚港船坞，准备强渡登陆香港岛。',
     },
     {
+      theaterId: 'philippines',
+      theaterName: '菲律宾（马尼拉·巴丹）',
+      intensity: 'CAMPAIGN',
+      attacker: 'AXIS',
+      ijaCasualties: 520,
+      ijnLosses: { carriers: 0, battleships: 0, escorts: 1, aircraft: 18 },
+      ijnMerchantTonsLost: 3,
+      alliedLosses: { carriers: 0, battleships: 0, escorts: 2, aircraft: 92 },
+      alliedCasualties: 1450,
+      controlDelta: 12,
+      summary: '台南航空队空袭克拉克机场摧毁大量美远东军B-17轰炸机，第14军在吕宋北岸展开先遣登陆。',
+    },
+    {
       theaterId: 'wake',
       theaterName: '威克岛（大鸟岛）',
       intensity: 'CAMPAIGN',
@@ -365,23 +565,24 @@ function createTurn1Report(): RealTurnReport {
       ijnMerchantTonsLost: 4,
       alliedLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 12 },
       alliedCasualties: 140,
-      controlDelta: 10,
-      summary: '第6水雷战队强攻威克岛遭美海兵岸炮反击，驱逐舰疾风、如月沉没，正调遣机动部队分遣队增援登岛。',
+      controlDelta: 8,
+      summary: '第6水雷战队首波强攻威克岛遭美海兵岸炮反击，驱逐舰疾风、如月沉没，正调遣航母分遣队增援登岛。',
     },
   ];
   return {
     turn: 1,
     dateLabel: '昭和16年(1941)12月上旬',
+    historicalContextNote: '史实开战节点：1941年12月7/8日珍珠港奇袭与马来登陆同时打响',
     battles,
-    totalIjaCasualties: 1904,
+    totalIjaCasualties: 2424,
     totalIjnLosses: sumLosses(battles, 'ijn'),
-    totalMerchantLost: 14,
+    totalMerchantLost: 17,
     merchantBuilt: 20,
     oilDelta: -48,
     isolatedTheaters: ['拉包尔', '所罗门', '中途岛', '夏威夷'],
     totalAlliedLosses: sumLosses(battles, 'allied'),
-    totalAlliedCasualties: 5673,
-    strategicSummary: '太平洋战争全面爆发。海空奇袭重创美英战列舰6艘、击毁敌机258架，然南洋油田尚未夺占，帝国石油储备正净消耗中。',
+    totalAlliedCasualties: 7123,
+    strategicSummary: '太平洋战争全面爆发。海空奇袭重创美英战列舰6艘、击毁敌机350架，然南洋油田尚未夺占，帝国重油储备正净消耗中。',
   };
 }
 
@@ -518,6 +719,9 @@ export function initializeNewGame(): GameState {
     tojoResigned: false,
     homelandBombing: false,
     peaceChannelOpen: false,
+    australiaStage: 'AIR_RAID',
+    oob1942Reorg: false,
+    oob1944Reorg: false,
   };
   const initialSupply: SupplyNetworkState = {
     merchantFleetTons: 630,
@@ -525,11 +729,17 @@ export function initializeNewGame(): GameState {
     supplyEfficiency: 100,
     escortReadiness: 46,
     oilStockpile: 4300,
+    oilEfficiency: computeOilEfficiency(4300),
     oilDeltaLastTurn: -48,
     deiConnected: false,
+    thaiCooperation: 74,
+    axisCarriersActive: 10,
+    axisBattleshipsActive: 10,
+    alliedCarriersActive: 3,
+    routeTelemetry: [],
   };
 
-  const net = recalculateSupplyNetwork(rawTheaters, initialSupply, initialFlags, 1, 14, 64);
+  const net = recalculateSupplyNetwork(rawTheaters, initialSupply, initialFlags, 1, 17, 64, 84);
   const turn1Report = createTurn1Report();
   turn1Report.merchantBuilt = net.merchantBuiltKt;
   turn1Report.oilDelta = net.oilDelta;
@@ -631,6 +841,139 @@ export function renderCommuniqueText(
   };
 }
 
+function applyDynamicHistoricalReorgs(
+  theaters: Record<TheaterId, TheaterState>,
+  flags: GameState['flags'],
+  nextTurn: number
+): void {
+  // May-Aug 1942 historical formation of 8th Fleet, 17th Army, and 1st Marine Division
+  if (nextTurn >= 11 && !flags.oob1942Reorg) {
+    flags.oob1942Reorg = true;
+    theaters.solomons.japaneseName = '外南洋部队 · 第8舰队战区';
+    theaters.solomons.units = [
+      {
+        id: 'sol_8f',
+        name: '外南洋部队（第8舰队 · 第17军）',
+        faction: 'IJN',
+        unitType: 'FLEET',
+        commander: '三川军一 中将 / 百武晴吉 中将',
+        strength: 76,
+        maxStrength: 100,
+        notes: '1942年夏新编第8舰队与第17军进驻拉包尔—肖特兰，争夺所罗门控制权',
+      },
+      {
+        id: 'sol_sopac',
+        name: '美南太平洋战区 · 海军陆战第1师',
+        faction: 'ALLIES',
+        unitType: 'FLEET',
+        commander: '戈姆利 / 范德格里夫特',
+        strength: 74,
+        maxStrength: 100,
+        notes: '集结新西兰与斐济筹备反攻所罗门群岛',
+      },
+    ];
+    theaters.rabaul.units[0] = {
+      ...theaters.rabaul.units[0],
+      name: '第17军 · 东南方面舰队（拉包尔要塞）',
+      commander: '百武晴吉 / 草鹿任一 中将',
+      notes: '1942年夏整编为西南太平洋攻击核心',
+    };
+  }
+
+  // Early-Mid 1944 historical formation of 31st Army (Marianas), 32nd Army (Okinawa), and 109th Division (Iwo Jima)
+  if (nextTurn >= 54 && !flags.oob1944Reorg) {
+    flags.oob1944Reorg = true;
+    theaters.marianas.japaneseName = '绝对国防圈中枢 · 第31军';
+    theaters.marianas.units[0] = {
+      id: 'mar_31a',
+      name: '中部太平洋方面舰队 · 第31军',
+      faction: 'IJA',
+      unitType: 'ARMY',
+      commander: '小畑英良 中将 / 南云忠一 中将',
+      strength: 82,
+      maxStrength: 100,
+      notes: '1944年2月紧急编成第31军强化塞班、关岛要塞群',
+    };
+    theaters.okinawa.japaneseName = '西南诸岛防线 · 第32军';
+    theaters.okinawa.units = [
+      {
+        id: 'oki_32a',
+        name: '第32军（第9·第24·第62师团）',
+        faction: 'IJA',
+        unitType: 'ARMY',
+        commander: '牛岛满 中将 / 长勇 少将',
+        strength: 86,
+        maxStrength: 100,
+        notes: '1944年3月整编成立第32军，构筑冲绳南部纵深坑道防线',
+      },
+      {
+        id: 'oki_us',
+        name: '美第58快速航母特混舰队',
+        faction: 'ALLIES',
+        unitType: 'FLEET',
+        commander: '米切尔 中将 / 斯普鲁恩斯',
+        strength: 88,
+        maxStrength: 100,
+        notes: '挟庞大埃塞克斯级航母群直逼西南诸岛',
+      },
+    ];
+    theaters.iwo_jima.japaneseName = '小笠原兵团 · 第109师团';
+    theaters.iwo_jima.units[0] = {
+      id: 'iwo_109d',
+      name: '小笠原兵团 · 第109师团（栗林兵团）',
+      faction: 'IJA',
+      unitType: 'ARMY',
+      commander: '栗林忠道 中将',
+      strength: 88,
+      maxStrength: 100,
+      notes: '1944年5月整编组建第109师团，依托折钵山构筑地下坑道要塞',
+    };
+  }
+}
+
+function updateAustraliaTheaterStage(
+  theaters: Record<TheaterId, TheaterState>,
+  flags: GameState['flags'],
+  supplyEfficiency: number,
+  nextTurn: number
+): void {
+  const aus = theaters.australia;
+  let stage: AustraliaStage = flags.australiaStage;
+
+  if (nextTurn >= 6 && nextTurn <= 16) {
+    // Possible escalation window in early/mid 1942
+    if (
+      theaters.dei.axisControl >= 72 &&
+      theaters.rabaul.axisControl >= 65 &&
+      supplyEfficiency >= 72 &&
+      flags.midwayAlerted
+    ) {
+      stage = stage === 'AIR_RAID' ? 'SEA_BLOCKADE' : stage === 'SEA_BLOCKADE' ? 'LANDING_ASSAULT' : stage;
+    } else if (stage === 'AIR_RAID' && theaters.dei.axisControl >= 65 && supplyEfficiency >= 66) {
+      stage = 'SEA_BLOCKADE';
+    }
+  } else if (nextTurn >= 20 && aus.axisControl < 45 && stage !== 'OCCUPIED') {
+    stage = nextTurn >= 36 ? 'NONE' : 'AIR_RAID';
+  }
+
+  if (aus.axisControl >= 60) {
+    stage = 'OCCUPIED';
+  }
+
+  flags.australiaStage = stage;
+  aus.australiaStage = stage;
+
+  const stageTitleMap: Record<AustraliaStage, string> = {
+    NONE: '澳洲后方基地（美澳反攻总枢纽）',
+    AIR_RAID: '澳洲北岸空袭与封锁阶段',
+    SEA_BLOCKADE: '达尔文海域海上封锁阶段',
+    LANDING_ASSAULT: '北澳两栖登陆强攻阶段',
+    OCCUPIED: '北澳达尔文占领防区（架空展开）',
+  };
+  aus.japaneseName = stageTitleMap[stage];
+  aus.activeFront = stage === 'SEA_BLOCKADE' || stage === 'LANDING_ASSAULT' || (stage === 'AIR_RAID' && nextTurn === 6);
+}
+
 function simulateTurnBattles(
   state: GameState,
   nextTurn: number
@@ -648,79 +991,96 @@ function simulateTurnBattles(
   const interservicePenalty = state.interserviceTrust < 40 ? 0.16 : state.interserviceTrust > 68 ? -0.06 : 0;
   const yamamotoBonus = flags.yamamotoSurvived === true ? 0.12 : flags.yamamotoSurvived === false ? -0.08 : 0;
 
-  const warProgress = Math.max(0, nextTurn - 10) / 80;
-  const alliedIndustrialSurge = 1 + warProgress * 1.45;
+  // Dynamic historical formation reorganizations (fixes 1941 anachronisms)
+  applyDynamicHistoricalReorgs(theaters, flags, nextTurn);
 
-  // Dynamic historical theater progression across all 21 theaters
+  // Allied industrial carrier & fleet growth curve
+  let alliedCarriersActive = state.supply.alliedCarriersActive;
+  let axisCarriersActive = state.supply.axisCarriersActive;
+  let axisBattleshipsActive = state.supply.axisBattleshipsActive;
+
+  if (nextTurn === 8) alliedCarriersActive += 1;
+  if (nextTurn === 14) axisBattleshipsActive = Math.min(12, axisBattleshipsActive + 1); // Musashi enters service
+  if (nextTurn >= 30 && nextTurn % 4 === 0) alliedCarriersActive = Math.min(30, alliedCarriersActive + 2); // Essex/Independence wave
+  if (nextTurn >= 45 && nextTurn % 6 === 0) axisCarriersActive = Math.min(14, axisCarriersActive + 1); // Taiho/Unryu
+
+  const alliedIndustrialSurge = 1 + Math.max(0, nextTurn - 8) / 55;
+
+  // Deterministic historical front activations
   if (nextTurn === 2 && !flags.hongkongFallen) {
     flags.hongkongFallen = true;
     theaters.hongkong.axisControl = 95;
     theaters.hongkong.activeFront = false;
   }
-  if (nextTurn >= 3) theaters.dei.activeFront = true;
-  if (nextTurn >= 4) theaters.burma.activeFront = true;
+  if (nextTurn >= 3 && !flags.deiCaptured) theaters.dei.activeFront = true;
+  if (nextTurn >= 4 && nextTurn <= 20) theaters.burma.activeFront = true;
   if (nextTurn >= 6) {
-    theaters.wake.axisControl = 86;
+    theaters.wake.axisControl = 88;
     theaters.wake.activeFront = false;
-    theaters.australia.activeFront = true;
   }
-  if (nextTurn >= 7) {
-    theaters.rabaul.axisControl = Math.max(theaters.rabaul.axisControl, 68);
+  if (nextTurn >= 5 && nextTurn <= 9) {
     theaters.rabaul.activeFront = true;
     theaters.hawaii.activeFront = false;
   }
   if (nextTurn === 7 && !flags.deiCaptured) {
     flags.deiCaptured = true;
-    theaters.dei.axisControl = 88;
+    theaters.dei.axisControl = 90;
     theaters.dei.activeFront = false;
   }
-  if (nextTurn >= 11 && nextTurn <= 14) {
-    theaters.midway.activeFront = true;
-  }
-  if (nextTurn >= 18 && !flags.guadalcanalEvacuated) {
-    theaters.solomons.activeFront = true;
-  }
+  if (nextTurn >= 10 && nextTurn <= 12) theaters.rabaul.activeFront = true; // Coral Sea window
+  if (nextTurn >= 11 && nextTurn <= 14) theaters.midway.activeFront = true; // Midway window
+  if (nextTurn === 15) theaters.midway.activeFront = false;
+  if (nextTurn >= 18 && nextTurn <= 28 && !flags.guadalcanalEvacuated) theaters.solomons.activeFront = true;
+  if (nextTurn >= 28 && flags.guadalcanalEvacuated) theaters.solomons.activeFront = false;
   if (nextTurn >= 48) theaters.truk.activeFront = true;
   if (nextTurn >= 52) theaters.marianas.activeFront = true;
+  if (nextTurn >= 54) theaters.burma.activeFront = true; // Imphal / Burma counteroffensive
   if (nextTurn >= 66) theaters.philippines.activeFront = true;
   if (nextTurn >= 74) theaters.iwo_jima.activeFront = true;
   if (nextTurn >= 78) theaters.okinawa.activeFront = true;
 
-  // First pass: calculate pre-battle supply network so battles reflect real supply & isolation
+  // Update Australia multi-stage readiness
+  updateAustraliaTheaterStage(theaters, flags, state.supply.supplyEfficiency, nextTurn);
+
+  // Pre-battle directed capacity logistics pass
   const preNet = recalculateSupplyNetwork(
     theaters,
-    state.supply,
+    {
+      ...state.supply,
+      axisCarriersActive,
+      axisBattleshipsActive,
+      alliedCarriersActive,
+    },
     flags,
     nextTurn,
     0,
-    state.interserviceTrust
+    state.interserviceTrust,
+    state.credibility
   );
   const suppliedTheaters = preNet.theaters;
+  const oilEff = preNet.supply.oilEfficiency;
 
-  let convoyMerchantLossKt = Math.round(
-    (6 + Math.max(0, nextTurn - 8) * 1.15) *
-      (1.5 - state.supply.escortReadiness / 110) *
-      (flags.perimeterTightened ? 0.78 : 1.0)
-  );
+  let extraBattleMerchantLossKt = 0;
 
+  // Deterministic active-front & campaign combat resolution (zero random non-front skirmishes)
   (Object.keys(suppliedTheaters) as TheaterId[]).forEach((tid, idx) => {
     const t = suppliedTheaters[tid];
     const noise = seededNoise(nextTurn, idx + 11);
 
-    const axisPhaseBoost = nextTurn <= 11 ? 1.15 : nextTurn <= 22 ? 0.96 : 0.82;
-    const supplyMod = t.isolated ? 0.36 : 0.45 + (t.supplyLevel / 100) * 0.65;
-    const oilMod = state.supply.oilStockpile < 500 ? 0.76 : 1.0;
+    const axisPhaseBoost = nextTurn <= 11 ? 1.16 : nextTurn <= 22 ? 0.96 : 0.82;
+    const supplyMod = t.isolated ? 0.34 : 0.38 + (t.supplyLevel / 100) * 0.66;
 
     if (tid !== 'homeland' && tid !== 'manchuria') {
       t.alliedPower = clamp(
-        Math.round(t.alliedPower + (nextTurn > 12 ? 1.1 * alliedIndustrialSurge * (noise * 0.8 + 0.5) : -0.5)),
+        Math.round(t.alliedPower + (nextTurn > 10 ? 1.15 * alliedIndustrialSurge * (0.65 + noise * 0.45) : -0.4)),
         12,
-        112
+        118
       );
       t.axisPower = clamp(
         Math.round(
           t.axisPower *
-            (t.isolated ? 0.91 : 0.985 + (supplyMod - 0.9) * 0.045) *
+            (t.isolated ? 0.90 : 0.986 + (supplyMod - 0.9) * 0.05) *
+            (0.92 + 0.08 * oilEff) *
             (1 + yamamotoBonus * 0.04 - interservicePenalty * 0.04)
         ),
         8,
@@ -728,53 +1088,50 @@ function simulateTurnBattles(
       );
     }
 
-    const shouldFight =
-      t.activeFront &&
-      (tid === 'malaya' ||
-        tid === 'philippines' ||
-        tid === 'solomons' ||
-        tid === 'rabaul' ||
-        tid === 'marianas' ||
-        tid === 'truk' ||
-        tid === 'iwo_jima' ||
-        tid === 'okinawa' ||
-        (tid === 'dei' && nextTurn === 7) ||
-        (tid === 'australia' && (nextTurn === 6 || noise > 0.62)) ||
-        (tid === 'midway' && nextTurn >= 11 && nextTurn <= 14) ||
-        noise > 0.46);
+    // Strict active-front gating (plus steady China frontline attrition every 2 turns)
+    const isActiveCampaign =
+      t.activeFront ||
+      (tid === 'china' && nextTurn % 2 === 0);
 
-    if (!shouldFight) return;
+    if (!isActiveCampaign) return;
 
-    const effAxis = t.axisPower * supplyMod * oilMod * axisPhaseBoost * (1 + yamamotoBonus - interservicePenalty);
-    const effAllied = t.alliedPower * (nextTurn <= 10 ? 0.72 : 1.0);
+    const isNavalTheater = tid !== 'china' && tid !== 'burma' && tid !== 'manchuria' && tid !== 'siam';
+    const fleetFuelFactor = isNavalTheater ? oilEff : 0.72 + 0.28 * oilEff;
+
+    const effAxis = t.axisPower * supplyMod * fleetFuelFactor * axisPhaseBoost * (1 + yamamotoBonus - interservicePenalty);
+    const effAllied = t.alliedPower * (nextTurn <= 10 ? 0.72 : 1.0) * (isNavalTheater ? 0.82 + alliedCarriersActive * 0.025 : 1.0);
     const ratio = effAxis / Math.max(15, effAllied);
 
     const attacker: 'AXIS' | 'ALLIES' = ratio >= 1.0 ? 'AXIS' : 'ALLIES';
-    let controlDelta = clamp(Math.round((ratio - 1.0) * 16 + (noise - 0.48) * 6), -14, 15);
+    let controlDelta = clamp(Math.round((ratio - 1.0) * 15 + (noise - 0.5) * 3), -14, 15);
     let intensity: BattleOutcome['intensity'] = Math.abs(controlDelta) >= 8 ? 'CAMPAIGN' : 'SKIRMISH';
-    let ijaCasualties = Math.round((450 + effAllied * 22) * (t.isolated ? 1.25 : 1.0) * (0.8 + noise * 0.5));
-    let alliedCasualties = Math.round((520 + effAxis * 24) * (0.8 + noise * 0.45));
-    const ijnMerchantTonsLost = Math.round(
-      (5 + nextTurn * 0.35) * (1.45 - state.supply.escortReadiness / 115) * (0.7 + noise * 0.65)
-    );
-    convoyMerchantLossKt += ijnMerchantTonsLost;
+    let ijaCasualties = Math.round((460 + effAllied * 22) * (t.isolated ? 1.25 : 1.0) * (0.88 + noise * 0.28));
+    let alliedCasualties = Math.round((520 + effAxis * 24) * (0.88 + noise * 0.26));
+    const ijnMerchantTonsLost = isNavalTheater
+      ? Math.round((4 + Math.max(0, nextTurn - 6) * 0.28) * (1.42 - state.supply.escortReadiness / 115))
+      : 0;
+    extraBattleMerchantLossKt += ijnMerchantTonsLost;
 
-    const isNavalTheater = tid !== 'china' && tid !== 'burma' && tid !== 'manchuria' && tid !== 'siam';
+    // Capital ship loss driven deterministically by real active fleet presence, battle intensity & force ratio
+    const canLoseAxisCV = isNavalTheater && axisCarriersActive > 0 && (tid === 'midway' || tid === 'solomons' || tid === 'marianas' || tid === 'philippines' || tid === 'rabaul' || tid === 'truk');
+    const canLoseAxisBB = isNavalTheater && axisBattleshipsActive > 0 && ratio < 0.72 && intensity === 'CAMPAIGN' && nextTurn >= 18;
+    const canLoseAlliedCV = isNavalTheater && alliedCarriersActive > 0 && ratio >= 1.08 && intensity === 'CAMPAIGN' && nextTurn >= 10;
 
     let ijnLosses: LossBreakdown = {
-      carriers: isNavalTheater && ratio < 0.72 && noise > 0.86 && nextTurn >= 12 ? 1 : 0,
-      battleships: isNavalTheater && ratio < 0.78 && noise > 0.82 && nextTurn >= 16 ? 1 : 0,
-      escorts: isNavalTheater ? (ratio < 0.9 ? 1 + Math.floor(noise * 3) : noise > 0.72 ? 1 : 0) : 0,
-      aircraft: Math.round((12 + effAllied * 0.65) * (0.65 + noise * 0.7)),
+      carriers: canLoseAxisCV && ratio < 0.68 && intensity === 'CAMPAIGN' ? 1 : 0,
+      battleships: canLoseAxisBB ? 1 : 0,
+      escorts: isNavalTheater ? (ratio < 0.92 ? 2 : 1) : 0,
+      aircraft: Math.round((14 + effAllied * 0.62) * (1.08 - 0.14 * oilEff)),
     };
 
     let alliedLosses: LossBreakdown = {
-      carriers: isNavalTheater && ratio > 1.08 && noise > 0.84 && nextTurn >= 10 ? 1 : 0,
-      battleships: isNavalTheater && ratio > 1.15 && noise > 0.88 && nextTurn >= 14 ? 1 : 0,
-      escorts: isNavalTheater ? (ratio > 1.05 ? 1 + Math.floor(noise * 3) : noise > 0.68 ? 1 : 0) : 0,
-      aircraft: Math.round((14 + effAxis * 0.68) * (0.65 + noise * 0.65)),
+      carriers: canLoseAlliedCV ? 1 : 0,
+      battleships: isNavalTheater && ratio > 1.22 && intensity === 'CAMPAIGN' && nextTurn >= 16 ? 1 : 0,
+      escorts: isNavalTheater ? (ratio > 1.05 ? 2 : 1) : 0,
+      aircraft: Math.round((15 + effAxis * 0.65) * (0.85 + noise * 0.3)),
     };
 
+    // Scripted iconic historical turning-point engagements
     if (tid === 'australia' && nextTurn === 6) {
       intensity = 'CAMPAIGN';
       alliedLosses = { carriers: 0, battleships: 0, escorts: 4, aircraft: 32 };
@@ -807,7 +1164,6 @@ function simulateTurnBattles(
     }
 
     if (tid === 'rabaul' && nextTurn === 11) {
-      // Battle of the Coral Sea
       intensity = 'DECISIVE';
       alliedLosses = { carriers: 1, battleships: 0, escorts: 2, aircraft: 69 };
       ijnLosses = { carriers: 1, battleships: 0, escorts: 1, aircraft: 92 };
@@ -845,15 +1201,20 @@ function simulateTurnBattles(
     if (tid === 'marianas' && nextTurn === 62) {
       intensity = 'DECISIVE';
       if (flags.yamamotoSurvived) {
-        ijnLosses = { carriers: 1, battleships: 0, escorts: 3, aircraft: 180 };
+        ijnLosses = { carriers: Math.min(axisCarriersActive, 1), battleships: 0, escorts: 3, aircraft: 180 };
         alliedLosses = { carriers: 1, battleships: 0, escorts: 3, aircraft: 145 };
         controlDelta = -9;
       } else {
-        ijnLosses = { carriers: 3, battleships: 0, escorts: 4, aircraft: 315 };
+        ijnLosses = { carriers: Math.min(axisCarriersActive, 3), battleships: 0, escorts: 4, aircraft: 315 };
         alliedLosses = { carriers: 0, battleships: 0, escorts: 2, aircraft: 90 };
         controlDelta = -18;
       }
     }
+
+    // Deduct sunk capital ships from active pools
+    axisCarriersActive = Math.max(0, axisCarriersActive - ijnLosses.carriers);
+    axisBattleshipsActive = Math.max(0, axisBattleshipsActive - ijnLosses.battleships);
+    alliedCarriersActive = Math.max(1, alliedCarriersActive - alliedLosses.carriers);
 
     t.axisControl = clamp(t.axisControl + controlDelta, 0, 100);
     t.units.forEach((u) => {
@@ -876,24 +1237,24 @@ function simulateTurnBattles(
 
     const summary =
       tid === 'australia' && nextTurn === 6
-        ? '南云机动部队空袭澳大利亚达尔文港，击沉盟军舰船及运输船4艘、摧毁敌机32架，重创北澳补给基地。'
+        ? '南云机动部队空袭澳大利亚达尔文港，击沉盟军舰船及运输船4艘、摧毁敌机32架，停留在空袭封锁阶段。'
         : tid === 'malaya' && nextTurn === 6
         ? '山下奉文第25军攻克新加坡要塞，英军帕西瓦尔率部投降，帝国改称昭南岛。'
         : tid === 'dei' && nextTurn === 7
-        ? '爪哇海海战击溃盟军ABDA联合舰队，第16军占领爪哇并接管巨港、巴厘巴板油田，帝国油路打通！'
+        ? '爪哇海海战击溃盟军ABDA联合舰队，第16军占领爪哇并接管巨港、巴厘巴板油田，返程运油线打通！'
         : tid === 'rabaul' && nextTurn === 11
-        ? '珊瑚海爆发人类首次航母视距外海战：翔鹤重伤、祥凤沉没，美航母列克星敦号亦遭击沉。'
+        ? '珊瑚海爆发航母视距外海战：祥凤沉没、翔鹤重伤，美航母列克星敦号亦遭击沉。'
         : tid === 'midway' && nextTurn === 13
         ? flags.midwayAlerted
           ? '因事前侦察戒备严密，南云机动部队仅损航母1艘、飞机95架，重创美约克城号后有序撤离。'
           : '机动部队换弹瞬间遭美机突袭，赤城、加贺、苍龙、飞龙四艘航母及248架舰载机沉毁！'
         : t.isolated
-        ? `${t.name}海上补给通道已断绝，守军在断粮缺弹困境下苦苦支撑！`
+        ? `${t.name}有向补给线已断绝，守军在断粮缺弹困境下苦苦支撑！`
         : controlDelta >= 4
-        ? `${t.name}我军推进顺利，击毁敌机${alliedLosses.aircraft}架，补给线维持率 ${t.supplyLevel}%。`
+        ? `${t.name}我军推进顺利，击毁敌机${alliedLosses.aircraft}架，吞吐保障率 ${t.supplyLevel}%。`
         : controlDelta <= -4
         ? `${t.name}遭盟军猛烈反扑，我军损失舰艇${ijnLosses.carriers + ijnLosses.battleships + ijnLosses.escorts}艘、航空机${ijnLosses.aircraft}架。`
-        : `${t.name}双方陷入海空拉锯消耗战，制空权与补给争夺激烈。`;
+        : `${t.name}双方陷入海空拉锯消耗战，燃油效率(${Math.round(oilEff * 100)}%)与航道争夺激烈。`;
 
     battles.push({
       theaterId: tid,
@@ -927,7 +1288,7 @@ function simulateTurnBattles(
     });
   } else if (nextTurn >= 72 && nextTurn % 2 === 0) {
     flags.homelandBombing = true;
-    convoyMerchantLossKt += 28;
+    extraBattleMerchantLossKt += 26;
     battles.unshift({
       theaterId: 'homeland',
       theaterName: '日本本土（东京·大阪）',
@@ -935,11 +1296,11 @@ function simulateTurnBattles(
       attacker: 'ALLIES',
       ijaCasualties: 4200 + (nextTurn - 72) * 320,
       ijnLosses: { carriers: 0, battleships: 0, escorts: 1, aircraft: 38 },
-      ijnMerchantTonsLost: 28,
+      ijnMerchantTonsLost: 26,
       alliedLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 14 },
       alliedCasualties: 110,
       controlDelta: 0,
-      summary: '美军B-29轰炸机群大举空袭东京与阪神工业区，造船厂与炼油设施受损严重。',
+      summary: '美军B-29轰炸机群大举空袭东京与阪神工业区，造船厂与炼油吞吐受损严重。',
     });
   }
 
@@ -949,39 +1310,45 @@ function simulateTurnBattles(
       theaterName: '中国战区（南京·汉口）',
       intensity: 'SKIRMISH',
       attacker: 'AXIS',
-      ijaCasualties: 920,
-      ijnLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 6 },
-      ijnMerchantTonsLost: 4,
-      alliedLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 9 },
-      alliedCasualties: 1240,
+      ijaCasualties: 780,
+      ijnLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 5 },
+      ijnMerchantTonsLost: 0,
+      alliedLosses: { carriers: 0, battleships: 0, escorts: 0, aircraft: 7 },
+      alliedCasualties: 1050,
       controlDelta: 1,
-      summary: '华中与华南派遣军展开治安扫荡与航空零星交火，战线维持胶着。',
+      summary: '华中与华北派遣军依托南满铁路维持整备与治安扫荡，战线总体维持胶着。',
     });
   }
 
-  // Final pass: update post-battle supply network with actual merchant losses & control changes
+  // Final post-battle logistics pass incorporating sunken hulls, active fleet burn, and updated control
   const postNet = recalculateSupplyNetwork(
     suppliedTheaters,
-    state.supply,
+    {
+      ...state.supply,
+      axisCarriersActive,
+      axisBattleshipsActive,
+      alliedCarriersActive,
+    },
     flags,
     nextTurn,
-    convoyMerchantLossKt,
-    state.interserviceTrust
+    extraBattleMerchantLossKt,
+    state.interserviceTrust,
+    state.credibility
   );
 
   const totalIjaCasualties = battles.reduce((s, b) => s + b.ijaCasualties, 0);
   const totalIjnLosses = sumLosses(battles, 'ijn');
-  const totalMerchantLost = convoyMerchantLossKt;
+  const totalMerchantLost = postNet.convoyLossKt;
   const totalAlliedLosses = sumLosses(battles, 'allied');
   const totalAlliedCasualties = battles.reduce((s, b) => s + b.alliedCasualties, 0);
 
   const strategicSummary =
     totalIjnLosses.carriers >= 2
-      ? `本半月发生决定性海空悲剧：联合舰队损失主力航母 ${totalIjnLosses.carriers} 艘、航空机 ${totalIjnLosses.aircraft} 架，战局出现不可逆转折。`
-      : postNet.supply.oilStockpile < 800
-      ? `帝国重油库存跌至 ${postNet.supply.oilStockpile} 万桶警戒线以下，联合舰队出海护航与训练全面受限！`
+      ? `本半月发生决定性海空悲剧：联合舰队损失主力航母 ${totalIjnLosses.carriers} 艘、航空机 ${totalIjnLosses.aircraft} 架，主力机动力量遭不可逆重创。`
+      : postNet.supply.oilEfficiency < 0.72
+      ? `帝国重油库存降至 ${postNet.supply.oilStockpile} 万桶（燃油战备效率 ${Math.round(postNet.supply.oilEfficiency * 100)}%），舰队出击与远洋护航全面受掣！`
       : totalMerchantLost >= 38
-      ? `美军潜艇破交战急剧恶化，半月损失运输船约 ${totalMerchantLost} 千吨（新造 ${postNet.merchantBuiltKt} 千吨），海上补给效率跌至 ${postNet.supply.supplyEfficiency}%。`
+      ? `各海运航道破交恶化，半月损失商船约 ${totalMerchantLost} 千吨（新造 ${postNet.merchantBuiltKt} 千吨），海运保障率 ${postNet.supply.supplyEfficiency}%。`
       : battles[0].summary;
 
   return {
@@ -991,7 +1358,7 @@ function simulateTurnBattles(
     report: {
       turn: nextTurn,
       dateLabel: cal.dateLabel,
-      battles: battles.slice(0, 4),
+      battles, // Full un-truncated list so UI totals and theater breakdown match 100%
       totalIjaCasualties,
       totalIjnLosses,
       totalMerchantLost,
@@ -1010,6 +1377,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_hongkong',
       dateLabel: '昭和16年(1941)12月下旬',
+      historicalDateNote: '史实发生：1941年12月25日（黑色圣诞节）',
       title: '必然节点 · 香港“黑色圣诞”陷落',
       category: 'MANDATORY',
       diverged: false,
@@ -1036,6 +1404,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_singapore',
       dateLabel: '昭和17年(1942)2月下旬',
+      historicalDateNote: '史实发生：1942年2月15日（新加坡英军投降）',
       title: '必然节点 · 新加坡（昭南）陷落与战局亢奋',
       category: 'MANDATORY',
       diverged: false,
@@ -1062,6 +1431,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_dei_oil',
       dateLabel: '昭和17年(1942)3月下旬',
+      historicalDateNote: '史实发生：1942年2月27日—3月9日（爪哇海海战及荷印投降）',
       title: '必然节点 · 爪哇海海战与南洋油田接管',
       category: 'MANDATORY',
       diverged: false,
@@ -1077,7 +1447,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
         {
           id: 'dei_escort_focus',
           label: '附注内参警示“南洋油路万里，急需扩编海防舰护航”',
-          description: '石油抢修加紧(+180万桶)且护航戒备大增(+8)，内阁务实度(+6)。',
+          description: '石油抢修加紧(+280万桶)且护航戒备大增(+8)，内阁务实度(+6)。',
           sealTag: '护航油路',
         },
       ],
@@ -1088,6 +1458,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_doolittle',
       dateLabel: '昭和17年(1942)4月下旬',
+      historicalDateNote: '史实发生：1942年4月18日（杜立特空袭东京）',
       title: '必然节点 · 杜立特B-25机群奇袭东京',
       category: 'MANDATORY',
       diverged: false,
@@ -1114,6 +1485,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_coral_sea',
       dateLabel: '昭和17年(1942)5月上旬',
+      historicalDateNote: '史实发生：1942年5月4日—8日（珊瑚海海战）',
       title: '必然节点 · 珊瑚海海战与首艘航母沉没',
       category: 'MANDATORY',
       diverged: false,
@@ -1141,6 +1513,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_midway_prep',
       dateLabel: '昭和17年(1942)5月下旬',
+      historicalDateNote: '史实发生：1942年6月4日—7日（中途岛海战前夕决策窗口）',
       title: canAlert ? '历史分歧 · 中途岛作战密电警报采纳' : '历史轨迹 · 联合舰队盲目轻进中途岛',
       category: 'DIVERGENCE',
       diverged: canAlert,
@@ -1167,6 +1540,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_guadalcanal_landing',
       dateLabel: '昭和17年(1942)8月下旬',
+      historicalDateNote: '史实发生：1942年8月7日（美军登陆瓜达尔卡纳尔）',
       title: '必然节点 · 瓜岛美军登陆与“鼠输送”困局',
       category: 'MANDATORY',
       diverged: false,
@@ -1194,6 +1568,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_guadalcanal_evac',
       dateLabel: '昭和17年(1942)11月下旬',
+      historicalDateNote: '史实对照：1942年11月船团争执（史实拖延至1943年2月方撤退）',
       title: canEvacuate ? '历史分歧 · 陆海协同决定果断撤出瓜岛' : '历史消耗 · 陆海军互怼抢船，强行增援瓜岛',
       category: 'DIVERGENCE',
       diverged: canEvacuate,
@@ -1202,7 +1577,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
         : '陆军指责海军无法护航，海军指责陆军盲目增兵，双方为“征发民间商船万吨数”爆发激烈冲突。大批运输船在铁底湾化为焦炭（商船-35万吨）。',
       politicalCause: canEvacuate
         ? `陆海互信(${state.interserviceTrust})与内阁务实(${state.cabinetRealism})促成御前及时止损。`
-        : `陆海裂痕与虚报风气令撤退提案被斥为“畏敌”，继续投入船舶填坑。`,
+        : '陆海裂痕与虚报风气令撤退提案被斥为“畏敌”，继续投入船舶填坑。',
       choices: [
         {
           id: 'guad_evac_ack',
@@ -1221,6 +1596,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_yamamoto',
       dateLabel: '昭和18年(1943)4月下旬',
+      historicalDateNote: '史实发生：1943年4月18日（海军甲事件·布干维尔上空）',
       title: survives ? '关键转折 · 海军甲事件警报：山本长官取消前线视察' : '历史悲剧 · 布干维尔上空“海军甲事件”',
       category: 'DIVERGENCE',
       diverged: survives,
@@ -1260,10 +1636,11 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_attu_gyokusai',
       dateLabel: '昭和18年(1943)8月上旬',
+      historicalDateNote: '史实对照：1943年5月29日阿图岛战败发表（首次正式使用“玉碎”）',
       title: '必然节点 · 阿图岛“玉碎”报道定调',
       category: 'MANDATORY',
       diverged: false,
-      summary: '北太平洋阿图岛守军2600余名在断绝补给后全员战死。报道部面临选择：首次启用悲壮的“玉碎”辞藻掩盖绝望，还是坦承断补危机。',
+      summary: '北太平洋阿图岛守军2600余名在断绝补给后全员战死。报道部面临选择：启用悲壮的“玉碎”辞藻掩盖绝望，还是坦承断补危机。',
       politicalCause: '海外孤岛首次整建制覆灭，“转进”已难圆其说。',
       choices: [
         {
@@ -1287,6 +1664,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_absolute_perimeter',
       dateLabel: '昭和18年(1943)12月上旬',
+      historicalDateNote: '史实对照：1943年9月30日御前会议“绝对国防圈”与11月海上护卫总司令部设制',
       title: canTighten ? '历史分歧 · 果断收缩绝对国防圈、保卫船团' : '战略僵化 · 执意死守外南洋各孤岛',
       category: 'DIVERGENCE',
       diverged: canTighten,
@@ -1313,6 +1691,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_truk_hailstone',
       dateLabel: '昭和19年(1944)2月下旬',
+      historicalDateNote: '史实发生：1944年2月17日—18日（冰雹行动空袭特鲁克）',
       title: '必然节点 · 特鲁克“冰雹行动”泊地惨案',
       category: 'MANDATORY',
       diverged: false,
@@ -1339,6 +1718,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_ichigo_imphal',
       dateLabel: '昭和19年(1944)5月上旬',
+      historicalDateNote: '史实对照：1944年3月—7月（一号作战开启与英帕尔惨败并发）',
       title: '必然节点 · 大陆打通（一号作战）与英帕尔惨败',
       category: 'MANDATORY',
       diverged: false,
@@ -1366,6 +1746,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_tojo_crisis',
       dateLabel: '昭和19年(1944)7月下旬',
+      historicalDateNote: '史实发生：1944年7月18日—22日（塞班失守与东条内阁总辞职）',
       title: peacefulShift ? '关键转折 · 东条内阁总辞职与重臣主和台头' : '政局紧缩 · 东条强权改组与“一亿玉碎”总动员',
       category: 'DIVERGENCE',
       diverged: peacefulShift,
@@ -1392,6 +1773,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_leyte_gulf',
       dateLabel: '昭和19年(1944)11月上旬',
+      historicalDateNote: '史实发生：1944年10月12日—26日（台湾冲航空战虚报与莱特湾海战）',
       title: '必然节点 · 莱特湾大海战与“神风特攻”初现',
       category: 'MANDATORY',
       diverged: false,
@@ -1419,6 +1801,7 @@ function evaluateTurningPoint(state: GameState, publishedTurn: number): TurningP
     return {
       id: 'tp_konoe_memorial',
       dateLabel: '昭和20年(1945)2月上旬',
+      historicalDateNote: '史实发生：1945年2月14日（近卫文麿呈递《近卫上奏文》）',
       title: canHeed ? '历史分歧 · 近卫上奏获重臣联署，秘密停战试探加速' : '强硬封杀 · 近卫上奏遭陆军宪兵严密监控',
       category: 'DIVERGENCE',
       diverged: canHeed,
@@ -1595,12 +1978,12 @@ export function applyTurningPointChoice(state: GameState, choiceId: string): Gam
     if (tp.diverged) {
       theaters.solomons.activeFront = false;
       theaters.rabaul.axisControl = clamp(theaters.rabaul.axisControl + 12, 0, 100);
-      supply.merchantFleetTons = clamp(supply.merchantFleetTons + 35, 65, 720);
+      supply.merchantFleetTons = clamp(supply.merchantFleetTons + 35, 55, 720);
       supply.escortReadiness = clamp(supply.escortReadiness + 6, 10, 100);
       cabinetRealism = clamp(cabinetRealism + 5, 0, 100);
       figures.yamashita.lastComment = '“及时从瓜岛抽身，总算保住了数万陆军精锐与宝贵船团。”';
     } else {
-      supply.merchantFleetTons = clamp(supply.merchantFleetTons - 35, 65, 720);
+      supply.merchantFleetTons = clamp(supply.merchantFleetTons - 35, 55, 720);
       supply.escortReadiness = clamp(supply.escortReadiness - 4, 10, 100);
       interserviceTrust = clamp(interserviceTrust - 6, 0, 100);
       figures.sugiyama.lastComment = '“海军连个滩头都护不住，还怪陆军多要了几万吨征用船！”';
@@ -1655,7 +2038,7 @@ export function applyTurningPointChoice(state: GameState, choiceId: string): Gam
       figures.terauchi.lastComment = '“外围防线到处伸手要船要弹，可货轮却一天少似一天！”';
     }
   } else if (tp.id === 'tp_truk_hailstone') {
-    supply.merchantFleetTons = clamp(supply.merchantFleetTons - 25, 65, 720);
+    supply.merchantFleetTons = clamp(supply.merchantFleetTons - 25, 55, 720);
     supply.oilStockpile = clamp(supply.oilStockpile - 240, 0, 5200);
     theaters.truk.axisControl = clamp(theaters.truk.axisControl - 14, 0, 100);
     if (choiceId === 'truk_blackout') {
@@ -1727,7 +2110,7 @@ export function applyTurningPointChoice(state: GameState, choiceId: string): Gam
     }
   }
 
-  const net = recalculateSupplyNetwork(theaters, supply, flags, state.turn, 0, interserviceTrust);
+  const net = recalculateSupplyNetwork(theaters, supply, flags, state.turn, 0, interserviceTrust, credibility);
 
   const nextState: GameState = {
     ...state,
@@ -1770,7 +2153,24 @@ export function publishAndAdvanceTurn(
     credDelta = -2;
     realismDelta = +3;
     escortDelta = +1;
+  } else if (sealType === 'TOP_SECRET') {
+    // Distinct TOP_SECRET (极秘限阅) mechanics:
+    // - Does NOT trigger street hype celebrations (only marginal morale trickle or -1 if major battle hidden)
+    // - Public credibility protected from overseas/press discrepancy (55% reduced penalty)
+    // - Circulates realistic operational data directly to Imperial Court & Cabinet (+4 realism, +2 interserviceTrust, +2 escortReadiness)
+    const majorBattle = state.currentReport.battles.some((b) => b.intensity === 'DECISIVE');
+    moraleDelta = majorBattle ? -1 : 0;
+
+    if (rendered.discrepancyScore <= 32) {
+      credDelta = +1;
+    } else {
+      credDelta = -Math.max(1, Math.round(((rendered.discrepancyScore - 32) / 14) * 0.55));
+    }
+    realismDelta += 4;
+    trustDelta += 2;
+    escortDelta += 2;
   } else {
+    // STANDARD public broadcast
     const hypeBoost = Math.min(
       8,
       Math.round(
@@ -1794,7 +2194,6 @@ export function publishAndAdvanceTurn(
       escortDelta += 3;
     } else if (rendered.discrepancyScore <= 35) {
       credDelta = -1;
-      escortDelta += 0;
     } else {
       credDelta = -Math.round((rendered.discrepancyScore - 26) / 9);
       realismDelta -= 2;
@@ -1809,10 +2208,10 @@ export function publishAndAdvanceTurn(
 
   trustDelta += draft.source === 'CABINET' ? 3 : -2;
   if (draft.source === 'CABINET') escortDelta += 3;
-  if (rO.carriers >= 2 && claims.ownCarriers === 0) {
+  if (rO.carriers >= 2 && claims.ownCarriers === 0 && sealType === 'STANDARD') {
     trustDelta -= 4;
   }
-  realismDelta += draft.cabinetBias * 0.6 - (rendered.discrepancyScore > 45 ? 3 : 0);
+  realismDelta += draft.cabinetBias * 0.6 - (rendered.discrepancyScore > 45 && sealType === 'STANDARD' ? 3 : 0);
 
   const nextMorale = clamp(Math.round(state.morale + moraleDelta), 0, 100);
   const nextCredibility = clamp(Math.round(state.credibility + credDelta), 0, 100);
@@ -1828,7 +2227,9 @@ export function publishAndAdvanceTurn(
   if (figures.tojo.inOffice) {
     figures.tojo.trust = clamp(figures.tojo.trust + (draft.source === 'ARMY' ? 4 : draft.source === 'CABINET' ? -2 : 0), 0, 100);
     figures.tojo.lastComment =
-      rendered.discrepancyScore > 55
+      sealType === 'TOP_SECRET'
+        ? '“列为极秘限阅固然稳妥，然前线战果若长久不示于民，恐难激发枪后增产热情。”'
+        : rendered.discrepancyScore > 55
         ? `“报道部报击沉敌舰${claimedTotalEnemyShips}艘、击落敌机${claims.alliedAircraft}架，内参实仅${realTotalEnemyShips}艘、${rA.aircraft}架！权且以此稳住枪后。”`
         : draft.source === 'ARMY'
         ? '“陆军各部功勋显赫，报道部此次措辞甚合陆军省之意。”'
@@ -1870,12 +2271,14 @@ export function publishAndAdvanceTurn(
 
   if (figures.yamamoto.alive) {
     figures.yamamoto.trust = clamp(
-      figures.yamamoto.trust + (rendered.discrepancyScore <= 22 ? 5 : -Math.round(rendered.discrepancyScore / 15)),
+      figures.yamamoto.trust + (sealType === 'TOP_SECRET' || rendered.discrepancyScore <= 22 ? 5 : -Math.round(rendered.discrepancyScore / 15)),
       0,
       100
     );
     figures.yamamoto.lastComment =
-      rendered.discrepancyScore > 45
+      sealType === 'TOP_SECRET'
+        ? '“将真实损耗列为极秘限阅呈送军政核心，好过用虚幻战果欺骗国民与联合舰队自身。”'
+        : rendered.discrepancyScore > 45
         ? `“真是荒谬！我军实损航母${rO.carriers}艘、各舰${realTotalOwnShips}艘、战机${rO.aircraft}架却敢报零损，反把敌航母虚报${claims.alliedCarriers}艘！”`
         : '“尚算克制，未致令联合舰队陷入盲目傲慢。”';
   }
@@ -1892,10 +2295,10 @@ export function publishAndAdvanceTurn(
       ? `“本月商船沉没已达${state.currentReport.totalMerchantLost}千吨（现存${state.supply.merchantFleetTons}万吨），绝不可写入公报，否则民心必乱。”`
       : '“海军省会配合隐匿船厂抢修实情。”';
 
-  figures.koga.trust = clamp(figures.koga.trust + (rendered.discrepancyScore <= 30 ? 3 : -3), 0, 100);
+  figures.koga.trust = clamp(figures.koga.trust + (rendered.discrepancyScore <= 30 || sealType === 'TOP_SECRET' ? 3 : -3), 0, 100);
   figures.koga.lastComment =
-    state.supply.oilStockpile < 1500
-      ? `“全军石油储备仅剩${state.supply.oilStockpile}万桶，连主力舰出海演练的燃油都要精打细算了。”`
+    state.supply.oilStockpile < 1800
+      ? `“全军石油储备降至${state.supply.oilStockpile}万桶（燃油效率${Math.round(state.supply.oilEfficiency * 100)}%），舰队出海演练燃油都要精打细算了。”`
       : rO.battleships + rO.carriers > 0 && claims.ownBattleships + claims.ownCarriers === 0
       ? '“主力舰沉伤终究纸包不住火，水兵家眷的抚恤通知早晚会传遍军港。”'
       : '“舰队整补尚需时日，望大本营勿催逼无谓决战。”';
@@ -1906,30 +2309,38 @@ export function publishAndAdvanceTurn(
       ? '“前线飞行员最清楚天上有多少美机！大本营报击落敌机数百架，只会令母舰飞行员愈发绝望。”'
       : '“航空战消耗惊人，唯盼国内飞行员补充能跟上前线损耗。”';
 
-  figures.yonai.trust = clamp(figures.yonai.trust + (rendered.discrepancyScore <= 25 ? 4 : -4), 0, 100);
+  figures.yonai.trust = clamp(figures.yonai.trust + (sealType === 'TOP_SECRET' || rendered.discrepancyScore <= 25 ? 4 : -4), 0, 100);
   figures.yonai.stance = nextRealism >= 62 ? '主和' : '慎重';
   figures.yonai.lastComment =
-    rendered.discrepancyScore > 50
+    sealType === 'TOP_SECRET'
+      ? `“这份极秘限阅抄本令重臣看清了真实损耗与油槽(${state.supply.oilStockpile}万桶)困局，总算留住了一丝清醒。”`
+      : rendered.discrepancyScore > 50
       ? `“报纸印击沉敌航母越响亮，东京湾的油槽（${state.supply.oilStockpile}万桶）与船坞就越绝望。”`
       : '“难得这份公报保留了几分清醒余地，护航戒备也能多添一分。”';
 
-  figures.kido.trust = clamp(figures.kido.trust + Math.round(draft.cabinetBias * 0.6), 0, 100);
+  figures.kido.trust = clamp(figures.kido.trust + Math.round(draft.cabinetBias * 0.6) + (sealType === 'TOP_SECRET' ? 3 : 0), 0, 100);
   figures.kido.stance = nextRealism >= 68 ? '主和' : nextRealism >= 52 ? '焦虑' : '慎重';
   figures.kido.lastComment =
-    nextCredibility < 40
+    sealType === 'TOP_SECRET'
+      ? '“极秘限阅档案已直呈御览，外电亦未获炒作把柄，宫中认为处置尚称稳健。”'
+      : nextCredibility < 40
       ? '“民间风传街头已不信报纸之击沉战果数，此风若长，实非宫中所愿见。”'
       : '“已将真实舰船战损与油料台账呈御览，对外发表尚在可控之内。”';
 
-  figures.shigemitsu.trust = clamp(figures.shigemitsu.trust + (rendered.discrepancyScore < 30 ? 3 : -3), 0, 100);
+  figures.shigemitsu.trust = clamp(figures.shigemitsu.trust + (rendered.discrepancyScore < 30 || sealType === 'TOP_SECRET' ? 3 : -3), 0, 100);
   figures.shigemitsu.stance = nextRealism >= 58 ? '主和' : '慎重';
   figures.shigemitsu.lastComment =
-    claims.alliedCarriers > rA.carriers + 1 || claims.alliedBattleships > rA.battleships + 1
+    sealType === 'TOP_SECRET'
+      ? '“既列极秘限阅不公开发表，驻中立国使节倒免于被欧美电台当面拆穿战果之尴尬。”'
+      : claims.alliedCarriers > rA.carriers + 1 || claims.alliedBattleships > rA.battleships + 1
       ? '“外电纷纷嘲讽东京连击沉美军航母战舰都已超出美方现役总数，驻外使节无颜以对。”'
       : '“驻中立国使节回报，此期战报尚具一定参考价值。”';
 
   const publicReaction =
     sealType === 'SUPPRESSED'
       ? '内阁下达不许可刊载令，坊间流言四起，黑市传闻前线遭遇重大挫折。'
+      : sealType === 'TOP_SECRET'
+      ? '本期战果列为【极秘限阅】仅呈御前与阁僚传阅，报纸仅刊常规训令，民间略显疑虑但未受虚报嘲讽。'
       : nextCredibility < 35 && rendered.discrepancyScore > 35
       ? '民众麻木地浏览着又一篇“击沉敌航母”号外，配给排队人群中暗讽“皇军又在往本土方向转进”。'
       : claims.alliedCarriers >= 2 || claims.alliedBattleships >= 2
